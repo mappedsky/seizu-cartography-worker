@@ -1,0 +1,59 @@
+[project]
+name = "seizu-cartography-worker"
+# The cartography release, then an optional revision of our own (0.145.0,
+# 0.145.0.1, ...). `__version__` repeats it.
+version = "0.145.0"
+description = "Runs cartography for Seizu's scheduled syncs, over Temporal"
+license = "Apache-2.0"
+# The base image's interpreter; keep in step with the Dockerfile.
+requires-python = ">=3.13,<3.14"
+# Installed into the image, hash-checked, from uv.lock.
+# The plugin holds the module registry and the payloads; pinned to the release this image is built and checked with.
+dependencies = [
+    "seizu-cartography-worker-plugin==0.145.0",
+    "temporalio>=1.28.0",
+]
+
+[dependency-groups]
+dev = [
+    "mypy",
+    "pre-commit",
+    "pytest",
+    "pytest-asyncio",
+    "pytest-timeout",
+    "ruff",
+]
+
+[tool.uv]
+package = false
+default-groups = ["dev"]
+# Resolve only to releases at least a week old. To take an urgent fix sooner,
+# exempt that one package with
+# `exclude-newer-package = { <name> = "<RFC 3339 timestamp>" }`.
+exclude-newer = "7 days"
+# Released by this project, so a new version needs no waiting period.
+exclude-newer-package = { seizu-cartography-worker-plugin = false }
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "S", "BLE", "A", "N"]
+ignore = ["E203", "E701"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+files = ["seizu_cartography_worker", "scripts"]
+
+[tool.pytest.ini_options]
+pythonpath = [".", "scripts"]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 60
+addopts = "--strict-markers"
