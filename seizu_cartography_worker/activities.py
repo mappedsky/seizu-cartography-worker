@@ -1,7 +1,7 @@
 """The Temporal activity that runs one cartography module as a subprocess.
 
-It runs only what the same version of ``seizu-cartography-worker-plugin`` sent, so a
-saved run never gets another version's defaults or flags.
+It runs only what a compatible version of ``seizu-cartography-worker-plugin`` sent
+(``compatibility``), so a saved run never does something else than it did there.
 
 Security posture: argv is rebuilt here from the registry after re-validating the
 payload's ``module`` + ``params`` (Temporal payloads cross the network — never trust a pre-built
@@ -18,7 +18,6 @@ per module), so this activity only ever runs one-at-a-time per module.
 
 import asyncio
 import contextlib
-import importlib.metadata
 import logging
 import os
 import signal
@@ -34,6 +33,7 @@ from seizu_cartography_worker_plugin.payloads import (
 )
 from seizu_cartography_worker_plugin.registry import (
     MODULE_REGISTRY,
+    module_address_argv,
     module_enabled,
     module_env,
     parse_enabled_modules,
@@ -43,9 +43,9 @@ from seizu_cartography_worker_plugin.registry import build_module_argv as _build
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-logger = logging.getLogger(__name__)
+from seizu_cartography_worker.compatibility import accepted_versions
 
-PLUGIN_VERSION = importlib.metadata.version("seizu-cartography-worker-plugin")
+logger = logging.getLogger(__name__)
 
 # Baseline process env plus Cartography-specific worker settings that upstream
 # libraries require under conventional names.
@@ -131,10 +131,11 @@ def _check_module_enabled(module: str) -> None:
 
 
 def _check_version(sender: str) -> None:
-    if sender != PLUGIN_VERSION:
+    accepted = accepted_versions()
+    if sender not in accepted:
         raise ApplicationError(
-            f"not run: Seizu has seizu-cartography-worker-plugin {sender or '(no version sent)'} and this cartography"
-            f" worker has {PLUGIN_VERSION}. Cartography syncs run only when both are the same version",
+            f"not run: Seizu has seizu-cartography-worker-plugin {sender or '(no version sent)'}, and this cartography"
+            f" worker runs syncs from {', '.join(accepted)}. Upgrade whichever is older",
             type=VERSION_MISMATCH,
             non_retryable=True,
         )
@@ -163,6 +164,10 @@ def _build_argv(run: CartographyModuleActivityInput) -> list[str]:
         argv.append(f"--neo4j-user={neo4j_user}")
         argv.append("--neo4j-password-env-var=NEO4J_PASSWORD")
     argv.extend(_build_registry_argv(run.module, run.params))
+    try:
+        argv.extend(module_address_argv(run.module, os.environ))
+    except ValueError as exc:
+        raise ApplicationError(str(exc), type=CONFIG_ERROR, non_retryable=True) from None
     return argv
 
 

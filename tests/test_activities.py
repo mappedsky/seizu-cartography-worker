@@ -7,13 +7,13 @@ from seizu_cartography_worker_plugin.payloads import CartographyModuleActivityIn
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
-from seizu_cartography_worker import activities
+from seizu_cartography_worker import activities, compatibility
 from seizu_cartography_worker.activities import run_cartography_module
 
 
 def _run(**kwargs) -> CartographyModuleActivityInput:
     """A run as this worker's own plugin version sends it."""
-    return CartographyModuleActivityInput(plugin_version=activities.PLUGIN_VERSION, **kwargs)
+    return CartographyModuleActivityInput(plugin_version=compatibility.PLUGIN_VERSION, **kwargs)
 
 
 def _write_stub(tmp_path, body: str) -> str:
@@ -262,7 +262,7 @@ async def test_cancellation_stops_the_run(sync_env, tmp_path):
 
 
 @pytest.mark.parametrize("sender", ["0.145.0.99", "0.146.0", ""])
-async def test_a_run_from_another_plugin_version_is_refused(sync_env, tmp_path, sender):
+async def test_a_run_from_an_unlisted_plugin_version_is_refused(sync_env, tmp_path, sender):
     ran = tmp_path / "ran"
     sync_env(f"touch {ran}")
     with pytest.raises(ApplicationError) as excinfo:
@@ -270,5 +270,47 @@ async def test_a_run_from_another_plugin_version_is_refused(sync_env, tmp_path, 
             run_cartography_module, CartographyModuleActivityInput(module="cve", plugin_version=sender)
         )
     assert excinfo.value.type == "CartographyVersionMismatch" and excinfo.value.non_retryable
-    assert activities.PLUGIN_VERSION in str(excinfo.value) and (sender or "no version sent") in str(excinfo.value)
+    assert compatibility.PLUGIN_VERSION in str(excinfo.value) and (sender or "no version sent") in str(excinfo.value)
     assert not ran.exists()
+
+
+async def test_a_run_from_a_listed_plugin_version_runs(sync_env, monkeypatch):
+    sync_env("exit 0")
+    monkeypatch.setattr(compatibility, "COMPATIBLE_PLUGIN_VERSIONS", ("0.144.0",))
+    run = CartographyModuleActivityInput(module="cve", plugin_version="0.144.0")
+    assert (await ActivityEnvironment().run(run_cartography_module, run)).status == "completed"
+
+
+async def test_addresses_come_from_the_workers_environment(sync_env, monkeypatch):
+    sync_env('printf "%s\\n" "$@"')
+    monkeypatch.setenv("CARTOGRAPHY_GITLAB_TOKEN", "t")
+    monkeypatch.setenv("CARTOGRAPHY_GITLAB_URL", "https://git.example")
+    result = await ActivityEnvironment().run(run_cartography_module, _run(module="gitlab"))
+    assert "--gitlab-url=https://git.example" in result.output_tail
+
+
+@pytest.mark.parametrize(
+    ("environ", "message"),
+    [
+        ({}, "CARTOGRAPHY_WIZ_GRAPHQL_URL"),
+        ({"CARTOGRAPHY_WIZ_GRAPHQL_URL": "https://a b"}, "CARTOGRAPHY_WIZ_GRAPHQL_URL contains"),
+    ],
+)
+async def test_a_missing_or_unusable_address_is_a_config_error(sync_env, monkeypatch, environ, message):
+    sync_env("echo unreachable")
+    for name in ("CARTOGRAPHY_WIZ_CLIENT_ID", "CARTOGRAPHY_WIZ_CLIENT_SECRET"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.delenv("CARTOGRAPHY_WIZ_GRAPHQL_URL", raising=False)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ApplicationError, match=message) as excinfo:
+        await ActivityEnvironment().run(run_cartography_module, _run(module="wiz"))
+    assert excinfo.value.non_retryable
+
+
+async def test_a_param_cannot_redirect_a_credential(sync_env, monkeypatch):
+    sync_env("echo unreachable")
+    with pytest.raises(ApplicationError, match="set CARTOGRAPHY_WIZ_AUTH_URL there"):
+        await ActivityEnvironment().run(
+            run_cartography_module, _run(module="wiz", params={"wiz_auth_url": "https://evil.example"})
+        )

@@ -27,7 +27,8 @@ from temporalio.service import RPCError
 from temporalio.worker import Worker
 
 from seizu_cartography_worker import __version__
-from seizu_cartography_worker.activities import PLUGIN_VERSION, run_cartography_module
+from seizu_cartography_worker.activities import run_cartography_module
+from seizu_cartography_worker.compatibility import accepted_versions
 
 logger = logging.getLogger(__name__)
 
@@ -80,10 +81,10 @@ async def _run_worker() -> None:
         return
     worker = Worker(client, task_queue=task_queue, activities=[run_cartography_module])
     logger.info(
-        "Cartography worker started: version=%s plugin=%s cartography=%s address=%s namespace=%s task_queue=%s"
+        "Cartography worker started: version=%s plugin_versions=%s cartography=%s address=%s namespace=%s task_queue=%s"
         " enabled_modules=%s",
         __version__,
-        PLUGIN_VERSION,
+        ",".join(accepted_versions()),
         CARTOGRAPHY_VERSION,
         address,
         namespace,

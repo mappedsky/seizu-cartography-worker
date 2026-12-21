@@ -11,6 +11,7 @@ param or payload field is a change there first.
 |---|---|
 | `Dockerfile` | Upstream cartography, the locked dependencies and the worker. Building it checks the plugin's registry against the image's cartography |
 | `seizu_cartography_worker/activities.py` | The Temporal activity: checks one module run, then runs it as a subprocess |
+| `seizu_cartography_worker/compatibility.py` | The plugin versions this worker runs syncs from |
 | `seizu_cartography_worker/worker.py` | The entry point |
 | `scripts/check-image.sh`, `scripts/check_sync.py` | Run the plugin's workflow on a built image |
 
@@ -18,8 +19,11 @@ param or payload field is a change there first.
 
 - **Check every payload here.** Validation in Seizu is a courtesy to users; a
   payload can come from anyone who can write to the task queue.
-- **Run nothing from another plugin version.** The check is exact, and first.
-  Compatibility between versions is never something to work out.
+- **Run nothing from a plugin version that is not listed** in `compatibility.py`. The
+  check comes first. Review that list on every plugin upgrade, with the rule in
+  README.md; never widen it to a range.
+- **Service addresses come from the worker's environment**, through the plugin's
+  `addresses`, never from a payload: a module's credentials are sent there.
 - **Import only the plugin's `registry` and `payloads`.** Its other modules need
   Seizu. Never copy the registry here.
 - **One version:** this repository's is the plugin's, and it starts with the base

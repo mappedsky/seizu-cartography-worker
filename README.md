@@ -12,16 +12,16 @@ modules and options a sync may use, and checks every run against it.
 ## Versions
 
 A version is the cartography release in the image, with an optional fourth number for
-our own fixes: `0.145.0`, then `0.145.0.1`. **The worker runs only what the same
-version of the plugin sent, all four numbers included**, so a saved sync never runs
-with another version's options and defaults. Each Seizu release names its matching
-worker.
+our own fixes: `0.145.0`, then `0.145.0.1`. The plugin has the same versions, and each
+Seizu release names a matching pair.
 
-Upgrade the two together. Until both are on the new version, a cartography sync
-fails at its next module run, with an error naming both versions. The next scheduled
-run after the upgrade works as usual. To change the plugin
-in your Seizu image, see [its
-README](https://github.com/mappedsky/seizu-cartography-worker-plugin#installing).
+**Upgrade the worker first, then Seizu.** Each worker runs syncs from its own version of
+the plugin and from the older versions it lists in `compatibility.py`, so syncs keep
+running in between. It logs those versions when it starts.
+
+A sync from any other version, such as a plugin newer than the worker, fails with an
+error naming the versions, before anything runs. The next scheduled run after the
+upgrade works as usual.
 
 ## Running it
 
@@ -74,6 +74,10 @@ its own name, the worker translates (`CARTOGRAPHY_AWS_PROFILE` becomes
 `AWS_PROFILE` for the AWS module's run, and only there). Set credentials for the
 modules you enable and no others.
 
+**Addresses are variables too**, such as `CARTOGRAPHY_GITLAB_URL` for a self-hosted
+GitLab or `CARTOGRAPHY_WIZ_GRAPHQL_URL`. The module list says which are required and
+what the others default to.
+
 Some need more than a variable:
 
 - **GitHub:** `CARTOGRAPHY_GITHUB_CONFIG` is cartography's whole GitHub
@@ -108,7 +112,8 @@ Every path is fixed. Mount what the enabled modules read:
   registry, whatever Seizu checked before.
 - **Users choose modules and params, never commands.** The worker builds the
   argument list itself and never uses a shell. No param can name a variable, a
-  file, or the graph database.
+  file, or the graph database, or say which server a module connects to, since that
+  server is sent the module's credentials.
 - **Each run sees its own module's variables only**, plus a minimal base
   environment.
 - **Nothing of Seizu's is here** but the plugin package: no settings or credentials.
@@ -134,7 +139,23 @@ fix here alone needs a plugin release too. Then:
 1. Change the release and digest in the `Dockerfile`.
 2. Set the plugin's version, and this repository's, in `pyproject.toml`, and
    `__version__` in `seizu_cartography_worker/__init__.py`. Run `uv lock`.
-3. Run `make check`. The build fails if the plugin is for another cartography.
-4. Merge, and tag `v<version>`.
+3. Update `COMPATIBLE_PLUGIN_VERSIONS` in `seizu_cartography_worker/compatibility.py`,
+   as below.
+4. Run `make check`. The build fails if the plugin is for another cartography.
+5. Merge, and tag `v<version>`.
 
 The same steps, without the tag, build an image of your own.
+
+### Which plugin versions are compatible
+
+Add the version you are replacing, and keep an older one listed, only if **every sync it
+could have saved does the same thing here**. Compare `registry.py` between the two:
+
+- No module or param is gone, and no param accepts less than it did.
+- No default changed, and no param means something else. A saved sync holds only what
+  the user set; this worker's registry supplies the rest.
+- No payload field in `payloads.py` changed meaning.
+- Cartography itself did not change what an existing param does.
+
+If any of these fails, remove that version and all older ones. If you can't tell, leave
+it out: a refused sync is visible, and a changed one is not.

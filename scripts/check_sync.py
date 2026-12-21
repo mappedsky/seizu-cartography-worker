@@ -25,6 +25,7 @@ _RUNS = [
     CartographyModuleRun("create-indexes"),
     CartographyModuleRun("not-a-module"),
     CartographyModuleRun("cve", {"neo4j_uri": "bolt://elsewhere"}),
+    CartographyModuleRun("wiz", {"wiz_auth_url": "https://elsewhere.invalid"}),
     CartographyModuleRun("analysis"),
 ]
 
@@ -56,14 +57,16 @@ async def check(client: Client, task_queue: str) -> list[str]:
             refusal = ""
         except WorkflowFailureError as exc:
             refusal = str(exc.cause)
-    indexes, unknown, unsafe, analysis = (stage.results[0] for stage in same.stages)
+    indexes, unknown, unsafe, redirect, analysis = (stage.results[0] for stage in same.stages)
     checks = {
         "a sync with refused runs completes with errors": same.status == STATUS_COMPLETED_WITH_ERRORS,
         "runs a module": indexes.status == "completed" and "--selected-modules=create-indexes" in indexes.output_tail,
         "refuses a module it does not have": unknown.status == "failed" and "unknown" in unknown.output_tail,
+        "takes no address from a param": redirect.status == "failed"
+        and "CARTOGRAPHY_WIZ_AUTH_URL" in redirect.output_tail,
         "refuses a param it does not have": unsafe.status == "failed" and "does not allow" in unsafe.output_tail,
         "carries on after a refused run": analysis.status == "completed",
-        "refuses another plugin version, naming both": "0.0.0" in refusal and version in refusal,
+        "refuses an incompatible plugin version, naming both": "0.0.0" in refusal and version in refusal,
     }
     for name, passed in checks.items():
         print("ok  " if passed else "FAIL", name)
