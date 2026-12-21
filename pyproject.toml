@@ -2,7 +2,7 @@
 name = "seizu-cartography-worker"
 # The cartography release, then an optional revision of our own (0.145.0,
 # 0.145.0.1, ...). `__version__` repeats it.
-version = "0.145.0"
+version = "0.146.0"
 description = "Runs cartography for Seizu's scheduled syncs, over Temporal"
 license = "Apache-2.0"
 # The base image's interpreter; keep in step with the Dockerfile.
@@ -10,7 +10,7 @@ requires-python = ">=3.13,<3.14"
 # Installed into the image, hash-checked, from uv.lock.
 # The plugin holds the module registry and the payloads; pinned to the release this image is built and checked with.
 dependencies = [
-    "seizu-cartography-worker-plugin==0.145.0",
+    "seizu-cartography-worker-plugin==0.146.0",
     "temporalio>=1.28.0",
 ]
 

@@ -261,7 +261,7 @@ async def test_cancellation_stops_the_run(sync_env, tmp_path):
     assert not finished.exists()
 
 
-@pytest.mark.parametrize("sender", ["0.145.0.99", "0.146.0", ""])
+@pytest.mark.parametrize("sender", ["0.144.0", "0.146.0.99", "0.147.0", ""])
 async def test_a_run_from_an_unlisted_plugin_version_is_refused(sync_env, tmp_path, sender):
     ran = tmp_path / "ran"
     sync_env(f"touch {ran}")

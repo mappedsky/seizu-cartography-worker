@@ -31,7 +31,7 @@ docker run \
   -e CARTOGRAPHY_NEO4J_URI=bolt://neo4j:7687 \
   -e CARTOGRAPHY_ENABLED_MODULES=github,cve \
   -e CARTOGRAPHY_GITHUB_CONFIG=... \
-  ghcr.io/mappedsky/seizu-cartography-worker:0.145.0
+  ghcr.io/mappedsky/seizu-cartography-worker:0.146.0
 ```
 
 It makes outbound connections only: to Temporal, the graph database, and the
@@ -42,14 +42,14 @@ never overlap.
 
 | Tag | Published from |
 |---|---|
-| `0.145.0`, `latest` | The `v0.145.0` release |
+| `0.146.0`, `latest` | The `v0.146.0` release |
 | `edge` | The latest commit on `main` |
 | `sha-<commit>` | Every commit on `main`, and every release |
 
 Images carry a signed provenance attestation:
 
 ```bash
-gh attestation verify oci://ghcr.io/mappedsky/seizu-cartography-worker:0.145.0 \
+gh attestation verify oci://ghcr.io/mappedsky/seizu-cartography-worker:0.146.0 \
   --repo mappedsky/seizu-cartography-worker
 ```
 

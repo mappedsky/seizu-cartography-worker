@@ -7,7 +7,7 @@
 FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
 # The release seizu-cartography-worker-plugin is for. Upgrading it: README.md.
-FROM ghcr.io/cartography-cncf/cartography:0.145.0@sha256:6b1e9e90a316542a15dce24ee2ade451b53f65a96941e78ceafc7de736313e63
+FROM ghcr.io/cartography-cncf/cartography:0.146.0@sha256:1ca56ec5fad0584b4d40fcbf13bd8b8361004b8cc533d90f7d7e16ce50f17b57
 
 USER root
 # Give every path-valued registry option a stable container path. The three
@@ -24,6 +24,7 @@ RUN set -eu; \
         /etc/cartography/reports/semgrep \
         /etc/cartography/reports/syft \
         /etc/cartography/reports/trivy \
+        /etc/cartography/reports/trufflehog \
         /etc/cartography/reports/zizmor; \
     install -m 0644 "$CARTOGRAPHY_DATA_DIR/permission_relationships.yaml" /etc/cartography/permission_relationships.yaml; \
     install -m 0644 "$CARTOGRAPHY_DATA_DIR/azure_permission_relationships.yaml" /etc/cartography/azure_permission_relationships.yaml; \
