@@ -1,0 +1,55 @@
+[project]
+name = "seizu-cartography-worker"
+version = "1.0.0"
+description = "Runs cartography for Seizu's scheduled syncs, over Temporal"
+license = "Apache-2.0"
+# The base image's interpreter; keep in step with the Dockerfile.
+requires-python = ">=3.13,<3.14"
+# Installed into the image, hash-checked, from uv.lock.
+dependencies = ["temporalio>=1.28.0"]
+
+[dependency-groups]
+dev = [
+    "jsonschema",
+    "mypy",
+    "pre-commit",
+    "pytest",
+    "pytest-asyncio",
+    "pytest-timeout",
+    "ruff",
+    "types-jsonschema",
+]
+
+[tool.uv]
+package = false
+default-groups = ["dev"]
+# Resolve only to releases at least a week old. To take an urgent fix sooner,
+# exempt that one package with
+# `exclude-newer-package = { <name> = "<RFC 3339 timestamp>" }`.
+exclude-newer = "7 days"
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+extend-exclude = ["conformance"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "S", "BLE", "A", "N"]
+ignore = ["E203", "E701"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+files = ["seizu_cartography_worker", "scripts"]
+mypy_path = ["conformance"]
+
+[tool.pytest.ini_options]
+pythonpath = [".", "conformance", "scripts"]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 60
+addopts = "--strict-markers"

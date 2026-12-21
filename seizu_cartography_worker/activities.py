@@ -1,0 +1,332 @@
+"""The Temporal activities of the ``seizu-cartography/1`` protocol.
+
+``run_cartography_module`` runs one module as a subprocess. Security posture: argv is
+rebuilt here from the registry after re-validating the payload's ``module`` +
+``params`` (Temporal payloads cross the network — never trust a pre-built
+command), the operator allowlist (``CARTOGRAPHY_ENABLED_MODULES``) is
+re-enforced on this credential-bearing worker, the subprocess is exec'd from
+an argv list (no shell), and its environment is scrubbed down to a minimal
+base plus the env vars the module's registry entry declares.
+
+Concurrency: overlapping runs of the same module race on cartography's update
+tags and can delete each other's data — serialization is enforced upstream by
+the cartography_module child workflow's fixed workflow ID (one open workflow
+per module), so this activity only ever runs one-at-a-time per module.
+"""
+
+import asyncio
+import contextlib
+import logging
+import os
+import signal
+import time
+from typing import Any
+
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
+
+from seizu_cartography_worker.describe import describe_worker
+from seizu_cartography_worker.payloads import (
+    CartographyModuleActivityInput,
+    CartographyModuleResult,
+    DescribeWorkerInput,
+)
+from seizu_cartography_worker.registry import (
+    MODULE_REGISTRY,
+    module_enabled,
+    module_env,
+    parse_enabled_modules,
+    validate_module_params,
+)
+from seizu_cartography_worker.registry import build_module_argv as _build_registry_argv
+
+logger = logging.getLogger(__name__)
+
+# Non-retryable: the config can't become valid by retrying.
+CONFIG_ERROR = "CartographyConfigError"
+# Retryable: cartography ran and exited non-zero (transient API errors etc.).
+MODULE_FAILED = "CartographyModuleFailed"
+
+# Baseline process env plus Cartography-specific worker settings that upstream
+# libraries require under conventional names.
+_BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
+_GLOBAL_ENV_MAPPINGS = (
+    ("CARTOGRAPHY_STATSD_ENABLED", "STATSD_ENABLED"),
+    ("CARTOGRAPHY_STATSD_HOST", "STATSD_HOST"),
+)
+_HEARTBEAT_INTERVAL_SECONDS = 30.0
+_TERMINATE_GRACE_SECONDS = 10.0
+_OUTPUT_TAIL_MAX_BYTES = 16 * 1024
+_FAILURE_EXCERPT_MAX_CHARS = 2048
+
+
+def _subprocess_env(module: str, params: dict[str, object]) -> dict[str, str]:
+    """Build a scrubbed env, translating only registry-declared SDK names.
+
+    The run's params decide which credentials are declared: an alternate
+    authentication requires its own and drops those it replaces.
+    """
+    spec = MODULE_REGISTRY[module]
+    required_env, optional_env = module_env(module, params)
+    env: dict[str, str] = {}
+    for name in _BASE_ENV:
+        value = os.environ.get(name)
+        if value is not None:
+            env[name] = value
+
+    for worker_name, subprocess_name in _GLOBAL_ENV_MAPPINGS:
+        value = os.environ.get(worker_name)
+        if value is not None:
+            env[subprocess_name] = value
+
+    aliases = dict(spec.env_aliases)
+    mappings = dict(spec.env_mappings)
+
+    def _resolve(worker_name: str) -> tuple[str | None, str | None]:
+        for candidate in (worker_name, *aliases.get(worker_name, ())):
+            value = os.environ.get(candidate)
+            if value:
+                return value, candidate
+        return None, None
+
+    missing: list[str] = []
+    for worker_name in (*optional_env, *required_env):
+        value, source_name = _resolve(worker_name)
+        if value is None:
+            if worker_name in required_env:
+                missing.append(worker_name)
+            continue
+        if source_name != worker_name:
+            logger.warning(
+                "%s is deprecated for Cartography; use %s",
+                source_name,
+                worker_name,
+            )
+        env[mappings.get(worker_name, worker_name)] = value
+
+    if missing:
+        raise ApplicationError(
+            f"cartography module '{module}' requires env vars not set on the sync worker: {missing}",
+            type=CONFIG_ERROR,
+            non_retryable=True,
+        )
+    password = os.environ.get("CARTOGRAPHY_NEO4J_PASSWORD")
+    if password:
+        env["NEO4J_PASSWORD"] = password
+    return env
+
+
+def _enabled_modules() -> list[str]:
+    return parse_enabled_modules(os.environ.get("CARTOGRAPHY_ENABLED_MODULES"))
+
+
+def _check_module_enabled(module: str) -> None:
+    """Enforce the operator allowlist; a payload may name any module."""
+    if not module_enabled(module, _enabled_modules()):
+        raise ApplicationError(
+            f"cartography module '{module}' is not in this worker's CARTOGRAPHY_ENABLED_MODULES allowlist",
+            type=CONFIG_ERROR,
+            non_retryable=True,
+        )
+
+
+def _build_argv(run: CartographyModuleActivityInput) -> list[str]:
+    errors = validate_module_params(run.module, run.params)
+    if errors:
+        raise ApplicationError("; ".join(errors), type=CONFIG_ERROR, non_retryable=True)
+    _check_module_enabled(run.module)
+    neo4j_uri = os.environ.get("CARTOGRAPHY_NEO4J_URI")
+    if not neo4j_uri:
+        raise ApplicationError(
+            "CARTOGRAPHY_NEO4J_URI is not set on the sync worker",
+            type=CONFIG_ERROR,
+            non_retryable=True,
+        )
+    argv = [
+        os.environ.get("CARTOGRAPHY_BIN", "cartography"),
+        f"--neo4j-uri={neo4j_uri}",
+    ]
+    neo4j_user = os.environ.get("CARTOGRAPHY_NEO4J_USER")
+    if neo4j_user:
+        # The password rides only in the subprocess env, never in argv.
+        argv.append(f"--neo4j-user={neo4j_user}")
+        argv.append("--neo4j-password-env-var=NEO4J_PASSWORD")
+    argv.extend(_build_registry_argv(run.module, run.params))
+    return argv
+
+
+class _TailBuffer:
+    """Keeps the last ``limit`` bytes written to it."""
+
+    def __init__(self, limit: int = _OUTPUT_TAIL_MAX_BYTES) -> None:
+        self._limit = limit
+        self._data = bytearray()
+
+    def write(self, chunk: bytes) -> None:
+        self._data.extend(chunk)
+        if len(self._data) > self._limit:
+            del self._data[: len(self._data) - self._limit]
+
+    def text(self) -> str:
+        return self._data.decode("utf-8", errors="replace")
+
+
+# Pathologically long unterminated output lines are flushed at this size.
+_LOG_LINE_MAX_BYTES = 8 * 1024
+
+
+def _log_subprocess_line(module: str, raw: bytes) -> None:
+    text = raw.decode("utf-8", errors="replace").rstrip()
+    if text:
+        logger.info("cartography[%s] %s", module, text)
+
+
+async def _drain(stream: asyncio.StreamReader, tail: _TailBuffer, module: str) -> None:
+    """Capture subprocess output into the tail buffer and mirror it to the
+    worker log line-by-line, attributed to its module (parallel runs
+    interleave)."""
+    pending = b""
+    while True:
+        chunk = await stream.read(4096)
+        if not chunk:
+            if pending:
+                _log_subprocess_line(module, pending)
+            return
+        tail.write(chunk)
+        pending += chunk
+        *lines, pending = pending.split(b"\n")
+        for line in lines:
+            _log_subprocess_line(module, line)
+        if len(pending) > _LOG_LINE_MAX_BYTES:
+            _log_subprocess_line(module, pending)
+            pending = b""
+
+
+def _signal_group(process: asyncio.subprocess.Process, sig: signal.Signals) -> None:
+    # The run leads its own process group, so its pid is the group's id.
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, sig)
+
+
+async def _terminate(process: asyncio.subprocess.Process) -> None:
+    """Stop the run and everything it started.
+
+    Its children too: one that outlived it would keep writing to the graph, and
+    keep the output pipe open.
+    """
+    _signal_group(process, signal.SIGTERM)
+    try:
+        await asyncio.wait_for(process.wait(), timeout=_TERMINATE_GRACE_SECONDS)
+    except TimeoutError:
+        pass
+    _signal_group(process, signal.SIGKILL)
+    await process.wait()
+
+
+@activity.defn(name="describe_cartography_worker")
+async def describe_cartography_worker(request: DescribeWorkerInput) -> dict[str, Any]:
+    return describe_worker(_enabled_modules())
+
+
+@activity.defn(name="run_cartography_module")
+async def run_cartography_module(run: CartographyModuleActivityInput) -> CartographyModuleResult:
+    argv = _build_argv(run)
+    env = _subprocess_env(run.module, run.params)
+
+    async def _heartbeat_loop() -> None:
+        # Time-based, not output-based: cartography can be silent for long
+        # stretches while a large sync stays healthy.
+        while True:
+            activity.heartbeat(run.module)
+            await asyncio.sleep(_HEARTBEAT_INTERVAL_SECONDS)
+
+    heartbeat_task = asyncio.create_task(_heartbeat_loop())
+    try:
+        return await _run_subprocess(run, argv, env)
+    finally:
+        heartbeat_task.cancel()
+
+
+async def _run_subprocess(
+    run: CartographyModuleActivityInput, argv: list[str], env: dict[str, str]
+) -> CartographyModuleResult:
+    # Context rides in the message itself: the thin worker uses plain stdlib
+    # logging, which does not render `extra` fields (they are still attached
+    # for deployments that ship a structured formatter).
+    info = activity.info()
+    run_context = f"module={run.module} workflow={info.workflow_id} attempt={info.attempt}"
+    logger.info(
+        "Starting cartography sync: %s timeout=%ss argv=%s",
+        run_context,
+        run.timeout_seconds,
+        argv,
+        extra={"type": "AUDIT", "cartography_module": run.module, "argv": argv},
+    )
+    started = time.monotonic()
+    process = await asyncio.create_subprocess_exec(
+        *argv,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        start_new_session=True,
+    )
+    tail = _TailBuffer()
+    if process.stdout is None:
+        raise RuntimeError("the subprocess has no output pipe")
+    drain_task = asyncio.create_task(_drain(process.stdout, tail, run.module))
+    timed_out = False
+    try:
+        try:
+            await asyncio.wait_for(process.wait(), timeout=run.timeout_seconds)
+        except TimeoutError:
+            timed_out = True
+            await _terminate(process)
+        await drain_task
+    except asyncio.CancelledError:
+        # Activity cancellation (or worker shutdown): don't orphan the sync.
+        logger.warning("Cartography sync canceled, terminating subprocess: %s", run_context)
+        await _terminate(process)
+        raise
+    finally:
+        if not drain_task.done():
+            drain_task.cancel()
+
+    duration = time.monotonic() - started
+    if timed_out:
+        logger.error(
+            "Cartography sync timed out: %s after=%ss",
+            run_context,
+            run.timeout_seconds,
+            extra={"type": "AUDIT", "cartography_module": run.module},
+        )
+        raise ApplicationError(
+            f"cartography {run.module} timed out after {run.timeout_seconds}s:"
+            f" …{tail.text()[-_FAILURE_EXCERPT_MAX_CHARS:]}",
+            type=MODULE_FAILED,
+        )
+    exit_code = process.returncode or 0
+    if exit_code != 0:
+        logger.error(
+            "Cartography sync failed: %s exit_code=%s duration=%ss",
+            run_context,
+            exit_code,
+            round(duration, 1),
+            extra={"type": "AUDIT", "cartography_module": run.module},
+        )
+        raise ApplicationError(
+            f"cartography {run.module} exited {exit_code}: …{tail.text()[-_FAILURE_EXCERPT_MAX_CHARS:]}",
+            type=MODULE_FAILED,
+        )
+    logger.info(
+        "Cartography sync completed: %s exit_code=0 duration=%ss",
+        run_context,
+        round(duration, 1),
+        extra={"type": "AUDIT", "cartography_module": run.module, "duration_seconds": round(duration, 1)},
+    )
+    return CartographyModuleResult(
+        module=run.module,
+        status="completed",
+        exit_code=exit_code,
+        duration_seconds=duration,
+        output_tail=tail.text(),
+    )
