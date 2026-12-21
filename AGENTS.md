@@ -17,13 +17,14 @@ param or payload field is a change there first.
 ## Rules
 
 - **Check every payload here.** Validation in Seizu is a courtesy to users; a
-  payload can come from anyone who can write to the task queue, or from another
-  version of the plugin.
+  payload can come from anyone who can write to the task queue.
+- **Run nothing from another plugin version.** The check is exact, and first.
+  Compatibility between versions is never something to work out.
 - **Import only the plugin's `registry` and `payloads`.** Its other modules need
   Seizu. Never copy the registry here.
-- **One cartography release:** the base image, the plugin and this repository's
-  version. `tests/test_image.py` and the build check it. Our own fixes add a fourth
-  number.
+- **One version:** this repository's is the plugin's, and it starts with the base
+  image's cartography release. `tests/test_image.py` and the build check it. Our own
+  fixes add a fourth number, released in both repositories.
 - **Never a shell**, and nothing imports cartography.
 - **Pin everything:** images by digest, packages through `uv.lock`, releases at
   least seven days old except the plugin's.

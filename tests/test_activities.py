@@ -11,6 +11,11 @@ from seizu_cartography_worker import activities
 from seizu_cartography_worker.activities import run_cartography_module
 
 
+def _run(**kwargs) -> CartographyModuleActivityInput:
+    """A run as this worker's own plugin version sends it."""
+    return CartographyModuleActivityInput(plugin_version=activities.PLUGIN_VERSION, **kwargs)
+
+
 def _write_stub(tmp_path, body: str) -> str:
     """Write an executable stand-in for the cartography CLI."""
     path = tmp_path / "cartography-stub"
@@ -34,9 +39,7 @@ def sync_env(monkeypatch, tmp_path):
 
 async def test_successful_run_returns_result_with_output_tail(sync_env):
     sync_env('echo "syncing all the things"')
-    result = await ActivityEnvironment().run(
-        run_cartography_module, CartographyModuleActivityInput(module="cve", params={})
-    )
+    result = await ActivityEnvironment().run(run_cartography_module, _run(module="cve", params={}))
     assert result.status == "completed"
     assert result.exit_code == 0
     assert "syncing all the things" in result.output_tail
@@ -47,7 +50,7 @@ async def test_argv_reaches_subprocess_as_single_tokens(sync_env):
     sync_env('for arg in "$@"; do echo "TOKEN:$arg"; done')
     result = await ActivityEnvironment().run(
         run_cartography_module,
-        CartographyModuleActivityInput(module="aws", params={"aws_requested_syncs": "ec2,s3"}),
+        _run(module="aws", params={"aws_requested_syncs": "ec2,s3"}),
     )
     assert "TOKEN:--neo4j-uri=bolt://neo4j:7687" in result.output_tail
     assert "TOKEN:--selected-modules=aws" in result.output_tail
@@ -57,7 +60,7 @@ async def test_argv_reaches_subprocess_as_single_tokens(sync_env):
 async def test_nonzero_exit_raises_retryable_module_failure(sync_env):
     sync_env('echo "boom"; exit 3')
     with pytest.raises(ApplicationError) as excinfo:
-        await ActivityEnvironment().run(run_cartography_module, CartographyModuleActivityInput(module="cve", params={}))
+        await ActivityEnvironment().run(run_cartography_module, _run(module="cve", params={}))
     assert excinfo.value.type == "CartographyModuleFailed"
     assert not excinfo.value.non_retryable
     assert "exited 3" in str(excinfo.value)
@@ -69,7 +72,7 @@ async def test_invalid_params_raise_non_retryable_config_error(sync_env):
     with pytest.raises(ApplicationError) as excinfo:
         await ActivityEnvironment().run(
             run_cartography_module,
-            CartographyModuleActivityInput(module="cve", params={"neo4j_uri": "bolt://evil"}),
+            _run(module="cve", params={"neo4j_uri": "bolt://evil"}),
         )
     assert excinfo.value.type == "CartographyConfigError"
     assert excinfo.value.non_retryable
@@ -80,9 +83,7 @@ async def test_missing_required_env_raises_config_error(sync_env, monkeypatch):
     monkeypatch.delenv("CARTOGRAPHY_GITHUB_CONFIG", raising=False)
     monkeypatch.delenv("CARTOGRAPHY_GITHUB_TOKEN", raising=False)
     with pytest.raises(ApplicationError) as excinfo:
-        await ActivityEnvironment().run(
-            run_cartography_module, CartographyModuleActivityInput(module="github", params={})
-        )
+        await ActivityEnvironment().run(run_cartography_module, _run(module="github", params={}))
     assert excinfo.value.type == "CartographyConfigError"
     assert "CARTOGRAPHY_GITHUB_CONFIG" in str(excinfo.value)
 
@@ -91,7 +92,7 @@ async def test_missing_neo4j_uri_raises_config_error(sync_env, monkeypatch):
     sync_env("echo never-runs")
     monkeypatch.delenv("CARTOGRAPHY_NEO4J_URI")
     with pytest.raises(ApplicationError) as excinfo:
-        await ActivityEnvironment().run(run_cartography_module, CartographyModuleActivityInput(module="cve", params={}))
+        await ActivityEnvironment().run(run_cartography_module, _run(module="cve", params={}))
     assert excinfo.value.type == "CartographyConfigError"
 
 
@@ -101,9 +102,7 @@ async def test_subprocess_env_is_scrubbed(sync_env, monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "must-not-leak")
     monkeypatch.setenv("REMEDIATION_GITHUB_TOKEN", "must-not-leak")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-leak")
-    result = await ActivityEnvironment().run(
-        run_cartography_module, CartographyModuleActivityInput(module="github", params={})
-    )
+    result = await ActivityEnvironment().run(run_cartography_module, _run(module="github", params={}))
     names = set(result.output_tail.split())
     assert "CARTOGRAPHY_GITHUB_CONFIG" in names
     assert "PATH" in names
@@ -120,7 +119,7 @@ async def test_alternate_authentication_swaps_the_declared_credentials(sync_env,
     monkeypatch.setenv("CARTOGRAPHY_OKTA_API_KEY", "api-key")
     result = await ActivityEnvironment().run(
         run_cartography_module,
-        CartographyModuleActivityInput(module="okta", params={"okta_org_id": "acme", "okta_client_id": "0oa1"}),
+        _run(module="okta", params={"okta_org_id": "acme", "okta_client_id": "0oa1"}),
     )
     names = set(result.output_tail.split())
     assert "CARTOGRAPHY_OKTA_PRIVATE_KEY" in names
@@ -135,7 +134,7 @@ async def test_alternate_authentication_requires_its_own_credential(sync_env, mo
     with pytest.raises(ApplicationError) as excinfo:
         await ActivityEnvironment().run(
             run_cartography_module,
-            CartographyModuleActivityInput(module="okta", params={"okta_org_id": "acme", "okta_client_id": "0oa1"}),
+            _run(module="okta", params={"okta_org_id": "acme", "okta_client_id": "0oa1"}),
         )
     assert excinfo.value.type == "CartographyConfigError"
     assert "CARTOGRAPHY_OKTA_PRIVATE_KEY" in str(excinfo.value)
@@ -144,18 +143,14 @@ async def test_alternate_authentication_requires_its_own_credential(sync_env, mo
 async def test_gke_reads_translated_google_credentials(sync_env, monkeypatch):
     sync_env("env | cut -d= -f1")
     monkeypatch.setenv("CARTOGRAPHY_GOOGLE_APPLICATION_CREDENTIALS", "/etc/cartography/gcp-credentials.json")
-    result = await ActivityEnvironment().run(
-        run_cartography_module, CartographyModuleActivityInput(module="kubernetes", params={})
-    )
+    result = await ActivityEnvironment().run(run_cartography_module, _run(module="kubernetes", params={}))
     assert "GOOGLE_APPLICATION_CREDENTIALS" in set(result.output_tail.split())
 
 
 async def test_sdk_env_is_translated_from_prefixed_worker_name(sync_env, monkeypatch):
     sync_env("env | cut -d= -f1")
     monkeypatch.setenv("CARTOGRAPHY_AWS_PROFILE", "audit")
-    result = await ActivityEnvironment().run(
-        run_cartography_module, CartographyModuleActivityInput(module="aws", params={})
-    )
+    result = await ActivityEnvironment().run(run_cartography_module, _run(module="aws", params={}))
     names = set(result.output_tail.split())
     assert "AWS_PROFILE" in names
     assert "CARTOGRAPHY_AWS_PROFILE" not in names
@@ -166,9 +161,7 @@ async def test_deprecated_github_token_alias_becomes_prefixed_config(sync_env, m
     monkeypatch.delenv("CARTOGRAPHY_GITHUB_CONFIG", raising=False)
     monkeypatch.setenv("CARTOGRAPHY_GITHUB_TOKEN", "legacy-base64-config")
     with caplog.at_level("WARNING", logger="seizu_cartography_worker.activities"):
-        result = await ActivityEnvironment().run(
-            run_cartography_module, CartographyModuleActivityInput(module="github", params={})
-        )
+        result = await ActivityEnvironment().run(run_cartography_module, _run(module="github", params={}))
     names = set(result.output_tail.split())
     assert "CARTOGRAPHY_GITHUB_CONFIG" in names
     assert "CARTOGRAPHY_GITHUB_TOKEN" not in names
@@ -179,9 +172,7 @@ async def test_preferred_github_config_wins_over_deprecated_alias(sync_env, monk
     sync_env('printf "%s" "$CARTOGRAPHY_GITHUB_CONFIG"')
     monkeypatch.setenv("CARTOGRAPHY_GITHUB_CONFIG", "preferred-config")
     monkeypatch.setenv("CARTOGRAPHY_GITHUB_TOKEN", "legacy-config")
-    result = await ActivityEnvironment().run(
-        run_cartography_module, CartographyModuleActivityInput(module="github", params={})
-    )
+    result = await ActivityEnvironment().run(run_cartography_module, _run(module="github", params={}))
     assert result.output_tail == "preferred-config"
 
 
@@ -189,9 +180,7 @@ async def test_neo4j_auth_flags_added_without_password_in_argv(sync_env, monkeyp
     sync_env('for arg in "$@"; do echo "TOKEN:$arg"; done; env | cut -d= -f1')
     monkeypatch.setenv("CARTOGRAPHY_NEO4J_USER", "neo4j")
     monkeypatch.setenv("CARTOGRAPHY_NEO4J_PASSWORD", "hunter2")
-    result = await ActivityEnvironment().run(
-        run_cartography_module, CartographyModuleActivityInput(module="cve", params={})
-    )
+    result = await ActivityEnvironment().run(run_cartography_module, _run(module="cve", params={}))
     assert "TOKEN:--neo4j-user=neo4j" in result.output_tail
     assert "TOKEN:--neo4j-password-env-var=NEO4J_PASSWORD" in result.output_tail
     assert "hunter2" not in result.output_tail  # value only in env, never argv
@@ -201,7 +190,7 @@ async def test_neo4j_auth_flags_added_without_password_in_argv(sync_env, monkeyp
 async def test_subprocess_output_is_mirrored_to_log_with_module_prefix(sync_env, caplog):
     sync_env('echo "line one"; echo "line two"')
     with caplog.at_level("INFO", logger="seizu_cartography_worker.activities"):
-        await ActivityEnvironment().run(run_cartography_module, CartographyModuleActivityInput(module="cve", params={}))
+        await ActivityEnvironment().run(run_cartography_module, _run(module="cve", params={}))
     mirrored = [r.getMessage() for r in caplog.records if r.getMessage().startswith("cartography[cve]")]
     assert "cartography[cve] line one" in mirrored
     assert "cartography[cve] line two" in mirrored
@@ -216,7 +205,7 @@ async def test_timeout_terminates_subprocess(sync_env):
     with pytest.raises(ApplicationError) as excinfo:
         await ActivityEnvironment().run(
             run_cartography_module,
-            CartographyModuleActivityInput(module="cve", params={}, timeout_seconds=1),
+            _run(module="cve", params={}, timeout_seconds=1),
         )
     assert excinfo.value.type == "CartographyModuleFailed"
     assert "timed out" in str(excinfo.value)
@@ -228,27 +217,21 @@ async def test_worker_side_enabled_modules_allowlist(sync_env, monkeypatch):
     monkeypatch.setenv("CARTOGRAPHY_GITHUB_CONFIG", "gh-config")
     # Disabled module → non-retryable config error even though it's registered.
     with pytest.raises(ApplicationError) as excinfo:
-        await ActivityEnvironment().run(run_cartography_module, CartographyModuleActivityInput(module="cve", params={}))
+        await ActivityEnvironment().run(run_cartography_module, _run(module="cve", params={}))
     assert excinfo.value.type == "CartographyConfigError"
     assert excinfo.value.non_retryable
     assert "CARTOGRAPHY_ENABLED_MODULES" in str(excinfo.value)
     # Enabled module runs; structural stages are always allowed.
-    result = await ActivityEnvironment().run(
-        run_cartography_module, CartographyModuleActivityInput(module="github", params={})
-    )
+    result = await ActivityEnvironment().run(run_cartography_module, _run(module="github", params={}))
     assert result.status == "completed"
-    result = await ActivityEnvironment().run(
-        run_cartography_module, CartographyModuleActivityInput(module="analysis", params={})
-    )
+    result = await ActivityEnvironment().run(run_cartography_module, _run(module="analysis", params={}))
     assert result.status == "completed"
 
 
 async def test_worker_side_allowlist_uses_shared_whitespace_parsing(sync_env, monkeypatch):
     sync_env("echo ok")
     monkeypatch.setenv("CARTOGRAPHY_ENABLED_MODULES", " cve , github ")
-    result = await ActivityEnvironment().run(
-        run_cartography_module, CartographyModuleActivityInput(module="cve", params={})
-    )
+    result = await ActivityEnvironment().run(run_cartography_module, _run(module="cve", params={}))
     assert result.status == "completed"
 
 
@@ -258,9 +241,7 @@ async def test_a_timeout_stops_what_the_run_started(sync_env, monkeypatch):
     sync_env("(trap '' TERM; exec sleep 60) & echo started; wait")
     began = time.monotonic()
     with pytest.raises(ApplicationError, match="timed out"):
-        await ActivityEnvironment().run(
-            run_cartography_module, CartographyModuleActivityInput(module="cve", params={}, timeout_seconds=1)
-        )
+        await ActivityEnvironment().run(run_cartography_module, _run(module="cve", params={}, timeout_seconds=1))
     assert time.monotonic() - began < 10
 
 
@@ -269,7 +250,7 @@ async def test_cancellation_stops_the_run(sync_env, tmp_path):
     finished = tmp_path / "finished"
     sync_env(f"touch {started}; (sleep 2; touch {finished}) & wait")
     env = ActivityEnvironment()
-    run = asyncio.create_task(env.run(run_cartography_module, CartographyModuleActivityInput(module="cve", params={})))
+    run = asyncio.create_task(env.run(run_cartography_module, _run(module="cve", params={})))
     async with asyncio.timeout(10):
         while not started.exists():
             await asyncio.sleep(0.02)
@@ -280,12 +261,14 @@ async def test_cancellation_stops_the_run(sync_env, tmp_path):
     assert not finished.exists()
 
 
-async def test_a_refusal_names_both_versions_when_they_differ(sync_env):
-    sync_env("echo unreachable")
-    for sender, noted in ((activities.PLUGIN_VERSION, False), ("0.146.0", True), ("", True)):
-        run = CartographyModuleActivityInput(module="from-a-newer-release", plugin_version=sender)
-        with pytest.raises(ApplicationError) as excinfo:
-            await ActivityEnvironment().run(run_cartography_module, run)
-        assert excinfo.value.non_retryable
-        assert ("this worker has cartography" in str(excinfo.value)) is noted
-        assert (sender or "unknown") in str(excinfo.value) or not noted
+@pytest.mark.parametrize("sender", ["0.145.0.99", "0.146.0", ""])
+async def test_a_run_from_another_plugin_version_is_refused(sync_env, tmp_path, sender):
+    ran = tmp_path / "ran"
+    sync_env(f"touch {ran}")
+    with pytest.raises(ApplicationError) as excinfo:
+        await ActivityEnvironment().run(
+            run_cartography_module, CartographyModuleActivityInput(module="cve", plugin_version=sender)
+        )
+    assert excinfo.value.type == "CartographyVersionMismatch" and excinfo.value.non_retryable
+    assert activities.PLUGIN_VERSION in str(excinfo.value) and (sender or "no version sent") in str(excinfo.value)
+    assert not ran.exists()

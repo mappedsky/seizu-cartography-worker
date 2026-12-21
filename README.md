@@ -11,16 +11,17 @@ modules and options a sync may use, and checks every run against it.
 
 ## Versions
 
-A version is the cartography release in the image, with an optional fourth number
-for our own fixes: `0.145.0`, then `0.145.0.1`. The plugin is versioned the same way.
-**Run a worker and a plugin for the same cartography release.** Each Seizu release
-names a matching pair.
+A version is the cartography release in the image, with an optional fourth number for
+our own fixes: `0.145.0`, then `0.145.0.1`. **The worker runs only what the same
+version of the plugin sent, all four numbers included**, so a saved sync never runs
+with another version's options and defaults. Each Seizu release names its matching
+worker.
 
-If they differ, nothing unsafe happens: the worker refuses what it does not have, with
-an error naming both versions. A newer worker keeps running the modules an older
-plugin knows. To use its new ones, [update the
-plugin](https://github.com/mappedsky/seizu-cartography-worker-plugin#installing) in
-your Seizu image.
+Upgrade the two together. Until both are on the new version, a cartography sync
+fails at its next module run, with an error naming both versions. The next scheduled
+run after the upgrade works as usual. To change the plugin
+in your Seizu image, see [its
+README](https://github.com/mappedsky/seizu-cartography-worker-plugin#installing).
 
 ## Running it
 
@@ -127,7 +128,8 @@ make check   # build the image, then run the plugin's workflow on it
 ### Upgrading cartography
 
 Release [the plugin](https://github.com/mappedsky/seizu-cartography-worker-plugin#upgrading-cartography)
-for the new cartography first. Then:
+for the new cartography first. This repository's version is always the plugin's, so a
+fix here alone needs a plugin release too. Then:
 
 1. Change the release and digest in the `Dockerfile`.
 2. Set the plugin's version, and this repository's, in `pyproject.toml`, and

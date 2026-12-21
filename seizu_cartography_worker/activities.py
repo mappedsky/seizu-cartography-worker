@@ -1,8 +1,10 @@
 """The Temporal activity that runs one cartography module as a subprocess.
 
-Security posture: argv is
-rebuilt here from the registry after re-validating the payload's ``module`` +
-``params`` (Temporal payloads cross the network — never trust a pre-built
+It runs only what the same version of ``seizu-cartography-worker-plugin`` sent, so a
+saved run never gets another version's defaults or flags.
+
+Security posture: argv is rebuilt here from the registry after re-validating the
+payload's ``module`` + ``params`` (Temporal payloads cross the network — never trust a pre-built
 command), the operator allowlist (``CARTOGRAPHY_ENABLED_MODULES``) is
 re-enforced on this credential-bearing worker, the subprocess is exec'd from
 an argv list (no shell), and its environment is scrubbed down to a minimal
@@ -26,11 +28,11 @@ from seizu_cartography_worker_plugin.payloads import (
     CONFIG_ERROR,
     MODULE_FAILED,
     RUN_MODULE_ACTIVITY,
+    VERSION_MISMATCH,
     CartographyModuleActivityInput,
     CartographyModuleResult,
 )
 from seizu_cartography_worker_plugin.registry import (
-    CARTOGRAPHY_VERSION,
     MODULE_REGISTRY,
     module_enabled,
     module_env,
@@ -128,22 +130,21 @@ def _check_module_enabled(module: str) -> None:
         )
 
 
-def _version_note(sender: str) -> str:
-    """Why this worker may refuse what Seizu offered; empty when both match."""
-    if sender == PLUGIN_VERSION:
-        return ""
-    return (
-        f" (this worker has cartography {CARTOGRAPHY_VERSION} and seizu-cartography-worker-plugin"
-        f" {PLUGIN_VERSION}; Seizu has the plugin's version {sender or 'unknown'})"
-    )
+def _check_version(sender: str) -> None:
+    if sender != PLUGIN_VERSION:
+        raise ApplicationError(
+            f"not run: Seizu has seizu-cartography-worker-plugin {sender or '(no version sent)'} and this cartography"
+            f" worker has {PLUGIN_VERSION}. Cartography syncs run only when both are the same version",
+            type=VERSION_MISMATCH,
+            non_retryable=True,
+        )
 
 
 def _build_argv(run: CartographyModuleActivityInput) -> list[str]:
+    _check_version(run.plugin_version)
     errors = validate_module_params(run.module, run.params)
     if errors:
-        raise ApplicationError(
-            "; ".join(errors) + _version_note(run.plugin_version), type=CONFIG_ERROR, non_retryable=True
-        )
+        raise ApplicationError("; ".join(errors), type=CONFIG_ERROR, non_retryable=True)
     _check_module_enabled(run.module)
     neo4j_uri = os.environ.get("CARTOGRAPHY_NEO4J_URI")
     if not neo4j_uri:

@@ -15,12 +15,11 @@ _DOCKERFILE = (_ROOT / "Dockerfile").read_text(encoding="utf-8")
 
 def test_everything_names_one_cartography_release():
     assert f"FROM ghcr.io/cartography-cncf/cartography:{CARTOGRAPHY_VERSION}@sha256:" in _DOCKERFILE
-    release = re.escape(CARTOGRAPHY_VERSION) + r"(\.\d+)?"
-    assert re.fullmatch(release, __version__)
-    assert re.fullmatch(release, PLUGIN_VERSION)
+    assert re.fullmatch(re.escape(CARTOGRAPHY_VERSION) + r"(\.\d+)?", PLUGIN_VERSION)
 
 
-def test_one_worker_version():
+def test_the_worker_has_its_plugins_version():
+    assert __version__ == PLUGIN_VERSION
     pyproject = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert pyproject["project"]["version"] == __version__
     assert f"seizu-cartography-worker-plugin=={PLUGIN_VERSION}" in pyproject["project"]["dependencies"]
