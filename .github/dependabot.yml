@@ -4,8 +4,8 @@ version: 2
 # (`open-pull-requests-limit: 0`) and Dependabot opens security updates only,
 # except for the base images.
 updates:
-  # A new cartography release changes modules and flags, so its pull request fails
-  # CI until the registry is reviewed against it; README.md has the steps.
+  # A new cartography release needs the plugin released for it first; until then its
+  # pull request fails CI. README.md has the steps.
   - package-ecosystem: "docker"
     directory: "/"
     schedule:

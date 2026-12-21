@@ -1,5 +1,0 @@
-repository: https://github.com/mappedsky/seizu-cartography-worker-plugin
-commit: 3de478cd79f256c262cee951e8f798c011cc955f
-protocol/cartography-worker-protocol-v1.json
-protocol/cartography_stub.sh
-protocol/cartography_worker_conformance.py

@@ -21,13 +21,13 @@ import logging
 import os
 import signal
 
+from seizu_cartography_worker_plugin.registry import CARTOGRAPHY_VERSION
 from temporalio.client import Client
 from temporalio.service import RPCError
 from temporalio.worker import Worker
 
 from seizu_cartography_worker import __version__
-from seizu_cartography_worker.activities import describe_cartography_worker, run_cartography_module
-from seizu_cartography_worker.registry import CARTOGRAPHY_VERSION
+from seizu_cartography_worker.activities import PLUGIN_VERSION, run_cartography_module
 
 logger = logging.getLogger(__name__)
 
@@ -78,11 +78,12 @@ async def _run_worker() -> None:
     client = await _connect(address, namespace, shutdown_event)
     if client is None:
         return
-    worker = Worker(client, task_queue=task_queue, activities=[describe_cartography_worker, run_cartography_module])
+    worker = Worker(client, task_queue=task_queue, activities=[run_cartography_module])
     logger.info(
-        "Cartography worker started: version=%s cartography=%s address=%s namespace=%s task_queue=%s"
+        "Cartography worker started: version=%s plugin=%s cartography=%s address=%s namespace=%s task_queue=%s"
         " enabled_modules=%s",
         __version__,
+        PLUGIN_VERSION,
         CARTOGRAPHY_VERSION,
         address,
         namespace,

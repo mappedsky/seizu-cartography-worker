@@ -54,8 +54,8 @@ jobs:
       - name: Run unit tests
         run: make test
 
-  # Build natively on each architecture, then check the registry against the
-  # image's cartography and the worker against the protocol.
+  # Build natively on each architecture, which checks the plugin's registry against
+  # the image's cartography, then run the plugin's workflow on the image.
   image:
     name: image (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}

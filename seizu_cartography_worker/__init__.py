@@ -1,8 +1,9 @@
-"""Runs cartography modules as Temporal activities (``seizu-cartography/1``).
+"""Runs cartography modules as Temporal activities, for Seizu.
 
-``registry`` and ``payloads`` use the standard library only; ``activities`` and
-``worker`` also use ``temporalio``. Nothing here imports cartography, which is
-installed in an environment of its own and run as a command.
+What may be run, and the payloads, come from ``seizu_cartography_worker_plugin``,
+the package Seizu loads; only its standard-library modules are imported here.
+Nothing imports cartography, which is installed in an environment of its own and
+run as a command.
 """
 
-__version__ = "1.0.0"
+__version__ = "0.145.0"

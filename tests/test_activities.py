@@ -3,12 +3,12 @@ import stat
 import time
 
 import pytest
+from seizu_cartography_worker_plugin.payloads import CartographyModuleActivityInput
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from seizu_cartography_worker import activities
 from seizu_cartography_worker.activities import run_cartography_module
-from seizu_cartography_worker.payloads import CartographyModuleActivityInput
 
 
 def _write_stub(tmp_path, body: str) -> str:
@@ -278,3 +278,14 @@ async def test_cancellation_stops_the_run(sync_env, tmp_path):
         await run
     await asyncio.sleep(2.5)
     assert not finished.exists()
+
+
+async def test_a_refusal_names_both_versions_when_they_differ(sync_env):
+    sync_env("echo unreachable")
+    for sender, noted in ((activities.PLUGIN_VERSION, False), ("0.146.0", True), ("", True)):
+        run = CartographyModuleActivityInput(module="from-a-newer-release", plugin_version=sender)
+        with pytest.raises(ApplicationError) as excinfo:
+            await ActivityEnvironment().run(run_cartography_module, run)
+        assert excinfo.value.non_retryable
+        assert ("this worker has cartography" in str(excinfo.value)) is noted
+        assert (sender or "unknown") in str(excinfo.value) or not noted

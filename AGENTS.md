@@ -1,35 +1,32 @@
 # Agent Guidelines
 
 This repository builds the image that runs cartography for Seizu's scheduled
-syncs. It implements `seizu-cartography/1`, which belongs to
-mappedsky/seizu-cartography-worker-plugin (`protocol/`): a behaviour change the
-protocol does not describe is a change there first.
+syncs. What may be run, and the payloads, are in
+mappedsky/seizu-cartography-worker-plugin, which this image installs: a new module,
+param or payload field is a change there first.
 
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `seizu_cartography_worker/registry.py` | Every module, param and credential variable, and how they become a command. **The security boundary** |
-| `…/activities.py` | The two protocol activities: describe, and run one module as a subprocess |
-| `…/describe.py`, `…/payloads.py`, `…/worker.py` | The published description, the payloads, the entry point |
-| `…/contract_check.py` | Compares the registry with the installed cartography. Runs inside the image |
-| `conformance/` | Vendored from the plugin repository at the commit in `conformance/SOURCE`. Never edit by hand; refresh with `scripts/sync-conformance.sh <sha>` |
-| `docs/modules.md` | Generated from the registry by `make docs` |
+| `Dockerfile` | Upstream cartography, the locked dependencies and the worker. Building it checks the plugin's registry against the image's cartography |
+| `seizu_cartography_worker/activities.py` | The Temporal activity: checks one module run, then runs it as a subprocess |
+| `seizu_cartography_worker/worker.py` | The entry point |
+| `scripts/check-image.sh`, `scripts/check_sync.py` | Run the plugin's workflow on a built image |
 
 ## Rules
 
 - **Check every payload here.** Validation in Seizu is a courtesy to users; a
-  payload can come from anyone who can write to the task queue.
-- **A param never names** an environment variable, a path, a command or the graph
-  database. Those are `fixed_argv`. Credentials go through cartography's
-  `--*-env-var` flags with fixed `CARTOGRAPHY_*` names.
-- **Never a shell**, and values always join their flag in one token.
-- **Every flag is accounted for:** emitted, or listed in `unsupported_flags` with
-  the reason. `contract_check` fails otherwise.
-- **`registry.py` and `payloads.py` use the standard library only**, and nothing
-  imports cartography or Seizu.
+  payload can come from anyone who can write to the task queue, or from another
+  version of the plugin.
+- **Import only the plugin's `registry` and `payloads`.** Its other modules need
+  Seizu. Never copy the registry here.
+- **One cartography release:** the base image, the plugin and this repository's
+  version. `tests/test_image.py` and the build check it. Our own fixes add a fourth
+  number.
+- **Never a shell**, and nothing imports cartography.
 - **Pin everything:** images by digest, packages through `uv.lock`, releases at
-  least seven days old.
+  least seven days old except the plugin's.
 - **Workflows** start from `permissions: {}`, grant per job, and check out with
   `persist-credentials: false`. `zizmor` and `actionlint` run in pre-commit.
 
@@ -39,7 +36,6 @@ protocol does not describe is a change there first.
 make test     # pytest
 make lint     # pre-commit on every file
 make check    # build, then scripts/check-image.sh
-make docs     # after changing the registry
 ```
 
 After editing `pyproject.toml`, run `uv lock` and commit both files together.

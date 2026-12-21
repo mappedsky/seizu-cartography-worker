@@ -6,7 +6,7 @@
 
 FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
-# The registry is reviewed against this exact release. Upgrading it: README.md.
+# The release seizu-cartography-worker-plugin is for. Upgrading it: README.md.
 FROM ghcr.io/cartography-cncf/cartography:0.145.0@sha256:6b1e9e90a316542a15dce24ee2ade451b53f65a96941e78ceafc7de736313e63
 
 USER root
@@ -45,9 +45,9 @@ COPY --chmod=0644 seizu_cartography_worker/*.py /opt/seizu/seizu_cartography_wor
 ENV PYTHONPATH=/opt/seizu \
     PYTHONDONTWRITEBYTECODE=1
 
-LABEL com.mappedsky.seizu.cartography-protocol="seizu-cartography/1"
-
 USER 10001
-RUN python -c "import seizu_cartography_worker.worker"
+# Fails the build when the plugin's modules and options are not this cartography's.
+RUN python -m seizu_cartography_worker_plugin.contract_check \
+ && python -c "import seizu_cartography_worker.worker"
 ENTRYPOINT []
 CMD ["python", "-m", "seizu_cartography_worker.worker"]

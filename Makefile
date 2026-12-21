@@ -1,6 +1,6 @@
 IMAGE ?= seizu-cartography-worker:dev
 
-.PHONY: sync test lint docs build check
+.PHONY: sync test lint build check
 
 sync:
 	uv sync --frozen
@@ -10,10 +10,6 @@ test: sync
 
 lint: sync
 	uv run --frozen --no-sync pre-commit run --all-files
-
-# docs/modules.md, from the registry.
-docs: sync
-	uv run --frozen --no-sync python scripts/generate_module_docs.py
 
 build:
 	docker buildx build --load --tag $(IMAGE) .

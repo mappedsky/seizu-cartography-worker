@@ -1,7 +1,7 @@
 name: Publish
 
-# main publishes `edge` and `sha-<commit>`; a `v<version>` tag publishes the
-# version tags, `<version>-cartography<release>` and `latest`. Both platforms go
+# main publishes `edge` and `sha-<commit>`; a `v<version>` tag publishes
+# `<version>` and `latest`. Both platforms go
 # into one image index, with build provenance and an SBOM attached, and a signed
 # GitHub attestation.
 on:
@@ -37,7 +37,7 @@ jobs:
         id: versions
         run: |
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
-          cartography="$(sed -n 's/^CARTOGRAPHY_VERSION = "\(.*\)"$/\1/p' seizu_cartography_worker/registry.py)"
+          cartography="$(sed -n 's|^FROM ghcr.io/cartography-cncf/cartography:\([0-9.]*\)@.*|\1|p' Dockerfile)"
           if [[ -z "$version" || -z "$cartography" ]]; then
             echo "::error::could not read the versions"
             exit 1
@@ -69,9 +69,7 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{version}},suffix=-cartography${{ steps.versions.outputs.cartography }}
+            type=match,pattern=^v(.*)$,group=1
             type=edge,branch=main
             type=sha,format=long
           labels: |

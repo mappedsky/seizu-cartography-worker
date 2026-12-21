@@ -1,6 +1,6 @@
-"""The Temporal activities of the ``seizu-cartography/1`` protocol.
+"""The Temporal activity that runs one cartography module as a subprocess.
 
-``run_cartography_module`` runs one module as a subprocess. Security posture: argv is
+Security posture: argv is
 rebuilt here from the registry after re-validating the payload's ``module`` +
 ``params`` (Temporal payloads cross the network — never trust a pre-built
 command), the operator allowlist (``CARTOGRAPHY_ENABLED_MODULES``) is
@@ -16,36 +16,34 @@ per module), so this activity only ever runs one-at-a-time per module.
 
 import asyncio
 import contextlib
+import importlib.metadata
 import logging
 import os
 import signal
 import time
-from typing import Any
 
-from temporalio import activity
-from temporalio.exceptions import ApplicationError
-
-from seizu_cartography_worker.describe import describe_worker
-from seizu_cartography_worker.payloads import (
+from seizu_cartography_worker_plugin.payloads import (
+    CONFIG_ERROR,
+    MODULE_FAILED,
+    RUN_MODULE_ACTIVITY,
     CartographyModuleActivityInput,
     CartographyModuleResult,
-    DescribeWorkerInput,
 )
-from seizu_cartography_worker.registry import (
+from seizu_cartography_worker_plugin.registry import (
+    CARTOGRAPHY_VERSION,
     MODULE_REGISTRY,
     module_enabled,
     module_env,
     parse_enabled_modules,
     validate_module_params,
 )
-from seizu_cartography_worker.registry import build_module_argv as _build_registry_argv
+from seizu_cartography_worker_plugin.registry import build_module_argv as _build_registry_argv
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
 
 logger = logging.getLogger(__name__)
 
-# Non-retryable: the config can't become valid by retrying.
-CONFIG_ERROR = "CartographyConfigError"
-# Retryable: cartography ran and exited non-zero (transient API errors etc.).
-MODULE_FAILED = "CartographyModuleFailed"
+PLUGIN_VERSION = importlib.metadata.version("seizu-cartography-worker-plugin")
 
 # Baseline process env plus Cartography-specific worker settings that upstream
 # libraries require under conventional names.
@@ -130,10 +128,22 @@ def _check_module_enabled(module: str) -> None:
         )
 
 
+def _version_note(sender: str) -> str:
+    """Why this worker may refuse what Seizu offered; empty when both match."""
+    if sender == PLUGIN_VERSION:
+        return ""
+    return (
+        f" (this worker has cartography {CARTOGRAPHY_VERSION} and seizu-cartography-worker-plugin"
+        f" {PLUGIN_VERSION}; Seizu has the plugin's version {sender or 'unknown'})"
+    )
+
+
 def _build_argv(run: CartographyModuleActivityInput) -> list[str]:
     errors = validate_module_params(run.module, run.params)
     if errors:
-        raise ApplicationError("; ".join(errors), type=CONFIG_ERROR, non_retryable=True)
+        raise ApplicationError(
+            "; ".join(errors) + _version_note(run.plugin_version), type=CONFIG_ERROR, non_retryable=True
+        )
     _check_module_enabled(run.module)
     neo4j_uri = os.environ.get("CARTOGRAPHY_NEO4J_URI")
     if not neo4j_uri:
@@ -223,12 +233,7 @@ async def _terminate(process: asyncio.subprocess.Process) -> None:
     await process.wait()
 
 
-@activity.defn(name="describe_cartography_worker")
-async def describe_cartography_worker(request: DescribeWorkerInput) -> dict[str, Any]:
-    return describe_worker(_enabled_modules())
-
-
-@activity.defn(name="run_cartography_module")
+@activity.defn(name=RUN_MODULE_ACTIVITY)
 async def run_cartography_module(run: CartographyModuleActivityInput) -> CartographyModuleResult:
     argv = _build_argv(run)
     env = _subprocess_env(run.module, run.params)

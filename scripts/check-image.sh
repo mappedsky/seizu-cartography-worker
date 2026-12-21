@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Check a built image as Seizu will use it: the registry against the image's own
-# cartography, then the protocol against a disposable Temporal server.
+# Check a built image as Seizu will use it: run the plugin's cartography_sync
+# workflow on it, over a disposable Temporal server.
 #
 #   scripts/check-image.sh <image>
 set -euo pipefail
@@ -20,15 +20,12 @@ trap cleanup EXIT
 echo "== runs as a non-root user"
 test "$(docker run --rm --network none "$image" id -u)" = 10001
 
-echo "== registry matches the image's cartography"
-docker run --rm --network none "$image" python -m seizu_cartography_worker.contract_check
-
-echo "== seizu-cartography/1"
+echo "== runs the plugin's sync"
 docker network create "$name" >/dev/null
 docker run --detach --name "${name}-temporal" --network "$name" --publish 127.0.0.1::7233 \
   "$temporal" server start-dev --headless --ip 0.0.0.0 >/dev/null
 docker run --detach --name "${name}-worker" --network "$name" \
-  --volume "${root}/conformance/cartography_stub.sh:/opt/cartography_stub.sh:ro" \
+  --volume "${root}/scripts/cartography_stub.sh:/opt/cartography_stub.sh:ro" \
   --env CARTOGRAPHY_BIN=/opt/cartography_stub.sh \
   --env CARTOGRAPHY_NEO4J_URI=bolt://neo4j.invalid:7687 \
   --env TEMPORAL_ADDRESS="${name}-temporal:7233" \
@@ -47,7 +44,7 @@ if [[ -z "${started:-}" ]]; then
 fi
 address="$(docker port "${name}-temporal" 7233/tcp | head -n 1)"
 if ! uv run --project "$root" --frozen --no-sync python \
-  "${root}/conformance/cartography_worker_conformance.py" --address "$address"; then
+  "${root}/scripts/check_sync.py" --address "$address"; then
   docker logs "${name}-worker" >&2
   exit 1
 fi
