@@ -80,6 +80,16 @@ what the others default to.
 
 Some need more than a variable:
 
+- **Trivy:** `CARTOGRAPHY_TRIVY_SOURCE` can be `s3://bucket/prefix/`, such as the
+  location [seizu-trivy-worker](https://github.com/mappedsky/seizu-trivy-worker)
+  writes to. End it with `/`: S3 matches by prefix, so `trivy` also matches
+  `trivy-old/`. Runs use the `CARTOGRAPHY_AWS_*` variables, or the instance's IAM
+  role, and need `s3:ListBucket` on the bucket and `s3:GetObject` under the prefix.
+- **A role for the pod or task:** the variables your platform sets have no effect until
+  you set them again under their `CARTOGRAPHY_` names. For EKS Pod Identity those are
+  `AWS_CONTAINER_CREDENTIALS_FULL_URI` and `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, for
+  IRSA `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`, and for ECS
+  `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`.
 - **GitHub:** `CARTOGRAPHY_GITHUB_CONFIG` is cartography's whole GitHub
   configuration, base64-encoded JSON with the token inside, not a bare token.
   `CARTOGRAPHY_GITHUB_TOKEN` is a deprecated name for the same value.
@@ -101,7 +111,7 @@ Every path is fixed. Mount what the enabled modules read:
 | `/etc/cartography/gcp-credentials.json` | GCP, and Kubernetes' `gke_clusters`, when `CARTOGRAPHY_GOOGLE_APPLICATION_CREDENTIALS` names it |
 | `/etc/cartography/kube.config` | Kubernetes |
 | `/var/cartography/.oci/config` | OCI, when `CARTOGRAPHY_OCI_CONFIG_FILE` names it |
-| `/etc/cartography/reports/<module>` | Report-driven modules, such as Trivy, Syft and BBOT |
+| `/etc/cartography/reports/<module>` | Report-driven modules, such as Syft and BBOT, and Trivy unless `CARTOGRAPHY_TRIVY_SOURCE` is set |
 | `/etc/cartography/analysis` | `analysis`: your own analysis jobs |
 | `/var/run/secrets/cartography/anthropic/token` | Anthropic workload identity federation |
 
@@ -156,6 +166,8 @@ could have saved does the same thing here**. Compare `registry.py` between the t
   the user set; this worker's registry supplies the rest.
 - No payload field in `payloads.py` changed meaning.
 - Cartography itself did not change what an existing param does.
+
+A new worker setting is fine if leaving it unset changes nothing.
 
 If any of these fails, remove that version and all older ones. If you can't tell, leave
 it out: a refused sync is visible, and a changed one is not.
