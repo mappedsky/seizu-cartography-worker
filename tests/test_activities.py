@@ -156,6 +156,19 @@ async def test_sdk_env_is_translated_from_prefixed_worker_name(sync_env, monkeyp
     assert "CARTOGRAPHY_AWS_PROFILE" not in names
 
 
+@pytest.mark.parametrize("module", ["aws", "trivy"])
+async def test_eks_pod_identity_reaches_the_aws_sdk(sync_env, monkeypatch, module):
+    sync_env("env")
+    uri = "http://169.254.170.23/v1/credentials"
+    token_file = "/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token"
+    monkeypatch.setenv("CARTOGRAPHY_AWS_CONTAINER_CREDENTIALS_FULL_URI", uri)
+    monkeypatch.setenv("CARTOGRAPHY_AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", token_file)
+    result = await ActivityEnvironment().run(run_cartography_module, _run(module=module, params={}))
+    env = set(result.output_tail.split())
+    assert f"AWS_CONTAINER_CREDENTIALS_FULL_URI={uri}" in env
+    assert f"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE={token_file}" in env
+
+
 async def test_deprecated_github_token_alias_becomes_prefixed_config(sync_env, monkeypatch, caplog):
     sync_env("env | cut -d= -f1")
     monkeypatch.delenv("CARTOGRAPHY_GITHUB_CONFIG", raising=False)

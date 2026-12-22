@@ -83,8 +83,13 @@ Some need more than a variable:
 - **Trivy:** `CARTOGRAPHY_TRIVY_SOURCE` can be `s3://bucket/prefix/`, such as the
   location [seizu-trivy-worker](https://github.com/mappedsky/seizu-trivy-worker)
   writes to. End it with `/`: S3 matches by prefix, so `trivy` also matches
-  `trivy-old/`. Runs use the `CARTOGRAPHY_AWS_*` variables, or the container's IAM
+  `trivy-old/`. Runs use the `CARTOGRAPHY_AWS_*` variables, or the instance's IAM
   role, and need `s3:ListBucket` on the bucket and `s3:GetObject` under the prefix.
+- **A role for the pod or task:** the variables your platform sets have no effect until
+  you set them again under their `CARTOGRAPHY_` names. For EKS Pod Identity those are
+  `AWS_CONTAINER_CREDENTIALS_FULL_URI` and `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, for
+  IRSA `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`, and for ECS
+  `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`.
 - **GitHub:** `CARTOGRAPHY_GITHUB_CONFIG` is cartography's whole GitHub
   configuration, base64-encoded JSON with the token inside, not a bare token.
   `CARTOGRAPHY_GITHUB_TOKEN` is a deprecated name for the same value.
