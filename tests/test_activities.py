@@ -159,7 +159,7 @@ async def test_sdk_env_is_translated_from_prefixed_worker_name(sync_env, monkeyp
 @pytest.mark.parametrize("module", ["aws", "trivy"])
 async def test_eks_pod_identity_reaches_the_aws_sdk(sync_env, monkeypatch, module):
     # Only these: output is logged, and the rest holds the developer's own credentials.
-    sync_env("env | grep '^AWS_CONTAINER_'")
+    sync_env("env | grep -E '^AWS_CONTAINER_(CREDENTIALS_FULL_URI|AUTHORIZATION_TOKEN_FILE)='")
     uri = "http://169.254.170.23/v1/credentials"
     token_file = "/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token"
     monkeypatch.setenv("CARTOGRAPHY_AWS_CONTAINER_CREDENTIALS_FULL_URI", uri)
