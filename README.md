@@ -167,5 +167,7 @@ could have saved does the same thing here**. Compare `registry.py` between the t
 - No payload field in `payloads.py` changed meaning.
 - Cartography itself did not change what an existing param does.
 
+A new worker setting is fine if leaving it unset changes nothing.
+
 If any of these fails, remove that version and all older ones. If you can't tell, leave
 it out: a refused sync is visible, and a changed one is not.
