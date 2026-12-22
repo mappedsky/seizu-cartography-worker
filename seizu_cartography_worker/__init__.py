@@ -6,4 +6,4 @@ Nothing imports cartography, which is installed in an environment of its own and
 run as a command.
 """
 
-__version__ = "0.146.0"
+__version__ = "0.146.0.1"

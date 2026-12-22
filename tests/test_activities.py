@@ -289,6 +289,16 @@ async def test_addresses_come_from_the_workers_environment(sync_env, monkeypatch
     assert "--gitlab-url=https://git.example" in result.output_tail
 
 
+async def test_trivy_reads_reports_from_s3_with_the_workers_credentials(sync_env, monkeypatch):
+    sync_env('printf "%s\\n" "$@" "region=$AWS_REGION"')
+    monkeypatch.setenv("CARTOGRAPHY_TRIVY_SOURCE", "s3://reports/trivy/")
+    monkeypatch.setenv("CARTOGRAPHY_AWS_REGION", "eu-west-1")
+    result = await ActivityEnvironment().run(run_cartography_module, _run(module="trivy"))
+    assert "--trivy-source=s3://reports/trivy/" in result.output_tail
+    assert "/etc/cartography/reports/trivy" not in result.output_tail
+    assert "region=eu-west-1" in result.output_tail
+
+
 @pytest.mark.parametrize(
     ("environ", "message"),
     [
