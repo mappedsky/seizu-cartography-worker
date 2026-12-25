@@ -45,8 +45,13 @@ from seizu_cartography_worker_plugin.registry import build_module_argv as _build
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from seizu_cartography_worker.compatibility import accepted_versions
-from seizu_cartography_worker.oci_registries import resolve_oci_registry
+from seizu_cartography_worker.compatibility import LEGACY_OCI_REGISTRY_PLUGIN_VERSIONS, accepted_versions
+from seizu_cartography_worker.oci_registries import (
+    OCI_REGISTRY_USERNAME_ENV,
+    OCI_REGISTRY_USERNAME_PARAM,
+    UnapprovedOCIRegistryError,
+    resolve_oci_registry,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -161,8 +166,15 @@ def _build_argv(module: str, params: dict[str, object], environ: Mapping[str, st
         # The password rides only in the subprocess env, never in argv.
         argv.append(f"--neo4j-user={neo4j_user}")
         argv.append("--neo4j-password-env-var=NEO4J_PASSWORD")
-    argv.extend(_build_registry_argv(module, params))
     try:
+        if (
+            module == "oci_registry"
+            and (username := environ.get(OCI_REGISTRY_USERNAME_ENV))
+            and any(flag.name == OCI_REGISTRY_USERNAME_PARAM for flag in MODULE_REGISTRY[module].flags)
+        ):
+            # The worker's pinned registry predates operator-owned OCI usernames.
+            params = {**params, OCI_REGISTRY_USERNAME_PARAM: username}
+        argv.extend(_build_registry_argv(module, params))
         argv.extend(module_address_argv(module, environ))
     except ValueError as exc:
         raise ApplicationError(str(exc), type=CONFIG_ERROR, non_retryable=True) from None
@@ -303,7 +315,12 @@ async def run_cartography_module(run: CartographyModuleActivityInput) -> Cartogr
     if run.module == "oci_registry":
         _check_module_enabled(run.module)
         try:
-            params, environ = resolve_oci_registry(params, environ)
+            params, environ = resolve_oci_registry(
+                params, environ, allow_legacy=run.plugin_version in LEGACY_OCI_REGISTRY_PLUGIN_VERSIONS
+            )
+        except UnapprovedOCIRegistryError as exc:
+            logger.warning("%s", exc)
+            return CartographyModuleResult(module=run.module, status="skipped", output_tail=f"WARNING: {exc}")
         except ValueError as exc:
             raise ApplicationError(str(exc), type=CONFIG_ERROR, non_retryable=True) from None
     errors = validate_module_params(run.module, params)
