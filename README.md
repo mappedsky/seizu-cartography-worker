@@ -11,15 +11,15 @@ modules and options a sync may use, and checks every run against it.
 
 ## Versions
 
-A version is the cartography release in the image, with an optional fourth number for
-our own fixes: `0.145.0`, then `0.145.0.1`. The plugin has the same versions, and each
-Seizu release names a matching pair.
+The Git tag sets the worker image version. It starts with the Cartography release in the image,
+with an optional fourth number for worker fixes. The separately pinned plugin defines which workflow payloads the
+worker can run.
 
 **Upgrade the worker first, then Seizu.** Each worker runs syncs from its own version of
 the plugin and from the older versions it lists in `compatibility.py`, so syncs keep
 running in between. It logs those versions when it starts.
 
-A sync from any other version, such as a plugin newer than the worker, fails with an
+A sync from any unlisted plugin version fails with an
 error naming the versions, before anything runs. The next scheduled run after the
 upgrade works as usual.
 
@@ -145,19 +145,17 @@ make check   # build the image, then run the plugin's workflow on it
 
 ### Upgrading cartography
 
-Release [the plugin](https://github.com/mappedsky/seizu-cartography-worker-plugin#upgrading-cartography)
-for the new cartography first. This repository's version is always the plugin's, so a
-fix here alone needs a plugin release too. Then:
+Release the plugin for the new Cartography first. [Plugin upgrade guide](https://github.com/mappedsky/seizu-cartography-worker-plugin#upgrading-cartography)
 
 1. Change the release and digest in the `Dockerfile`.
-2. Set the plugin's version, and this repository's, in `pyproject.toml`, and
-   `__version__` in `seizu_cartography_worker/__init__.py`. Run `uv lock`.
+2. Pin the plugin's new version in `pyproject.toml` and run `uv lock`.
 3. Update `COMPATIBLE_PLUGIN_VERSIONS` in `seizu_cartography_worker/compatibility.py`,
    as below.
 4. Run `make check`. The build fails if the plugin is for another cartography.
-5. Merge, and tag `v<version>`.
+5. Merge, and tag `v<version>` using the Cartography release as the version prefix.
 
-The same steps, without the tag, build an image of your own.
+For a worker-only fix, add or raise the fourth number in the Git tag. The installed plugin and compatibility list
+continue to determine which payloads the worker accepts.
 
 ### Which plugin versions are compatible
 
