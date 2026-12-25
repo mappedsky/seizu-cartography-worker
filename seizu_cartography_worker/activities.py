@@ -20,6 +20,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import signal
 import time
 
@@ -189,33 +190,91 @@ class _TailBuffer:
 
 # Pathologically long unterminated output lines are flushed at this size.
 _LOG_LINE_MAX_BYTES = 8 * 1024
+_LOG_TRACEBACK_MAX_BYTES = 16 * 1024
+_TRACEBACK_HEADER = b"Traceback (most recent call last):"
+_GROUP_TRACEBACK_HEADER = b"+ Exception Group Traceback (most recent call last):"
+_EXCEPTION_CHAIN = (
+    b"The above exception was the direct cause of the following exception:",
+    b"During handling of the above exception, another exception occurred:",
+)
+_EXCEPTION_SUMMARY = re.compile(rb"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:: .*)?")
+_SUBPROCESS_LOG_LEVELS = {
+    b"DEBUG": logging.DEBUG,
+    b"INFO": logging.INFO,
+    b"WARNING": logging.WARNING,
+    b"ERROR": logging.ERROR,
+    b"CRITICAL": logging.CRITICAL,
+}
 
 
-def _log_subprocess_line(module: str, raw: bytes) -> None:
-    text = raw.decode("utf-8", errors="replace").rstrip()
-    if text:
-        logger.info("cartography[%s] %s", module, text)
+class _SubprocessLog:
+    """Mirror a single subprocess, collecting Python traceback lines together."""
+
+    def __init__(self, module: str) -> None:
+        self._module = module
+        self._traceback = bytearray()
+        self._expects_summary = False
+        self._chained = False
+
+    def _emit(self, raw: bytes | bytearray, level: int) -> None:
+        text = raw.decode("utf-8", errors="replace").rstrip()
+        if text:
+            logger.log(level, "cartography[%s] %s", self._module, text, extra={"cartography_module": self._module})
+
+    def flush(self) -> None:
+        self._emit(self._traceback, logging.ERROR)
+        self._traceback.clear()
+
+    def _append(self, line: bytes) -> None:
+        if len(self._traceback) + len(line) + 1 > _LOG_TRACEBACK_MAX_BYTES:
+            self.flush()
+        self._traceback.extend(line + b"\n")
+
+    def line(self, line: bytes) -> None:
+        line = line.removesuffix(b"\r")
+        header = line.strip() in (_TRACEBACK_HEADER, _GROUP_TRACEBACK_HEADER)
+        if self._traceback:
+            if line in _EXCEPTION_CHAIN:
+                self._chained = True
+                self._append(line)
+                return
+            if not header:
+                if not line.strip() or line.startswith((b" ", b"\t")):
+                    self._append(line)
+                    return
+                if self._expects_summary and _EXCEPTION_SUMMARY.fullmatch(line):
+                    self._expects_summary = False
+                    self._append(line)
+                    return
+            if not (header and self._chained):
+                self.flush()
+        if header:
+            self._expects_summary = line.strip() == _TRACEBACK_HEADER
+            self._chained = False
+            self._append(line)
+        else:
+            prefix, _, _ = line.partition(b":")
+            self._emit(line, _SUBPROCESS_LOG_LEVELS.get(prefix, logging.INFO))
 
 
 async def _drain(stream: asyncio.StreamReader, tail: _TailBuffer, module: str) -> None:
-    """Capture subprocess output into the tail buffer and mirror it to the
-    worker log line-by-line, attributed to its module (parallel runs
-    interleave)."""
+    """Capture the raw output tail and mirror log records for this run."""
+    subprocess_log = _SubprocessLog(module)
     pending = b""
-    while True:
-        chunk = await stream.read(4096)
-        if not chunk:
-            if pending:
-                _log_subprocess_line(module, pending)
-            return
-        tail.write(chunk)
-        pending += chunk
-        *lines, pending = pending.split(b"\n")
-        for line in lines:
-            _log_subprocess_line(module, line)
-        if len(pending) > _LOG_LINE_MAX_BYTES:
-            _log_subprocess_line(module, pending)
-            pending = b""
+    try:
+        while chunk := await stream.read(4096):
+            tail.write(chunk)
+            pending += chunk
+            *lines, pending = pending.split(b"\n")
+            for line in lines:
+                subprocess_log.line(line)
+            if len(pending) > _LOG_LINE_MAX_BYTES:
+                subprocess_log.line(pending)
+                pending = b""
+    finally:
+        if pending:
+            subprocess_log.line(pending)
+        subprocess_log.flush()
 
 
 def _signal_group(process: asyncio.subprocess.Process, sig: signal.Signals) -> None:
@@ -261,9 +320,7 @@ async def run_cartography_module(run: CartographyModuleActivityInput) -> Cartogr
 async def _run_subprocess(
     run: CartographyModuleActivityInput, argv: list[str], env: dict[str, str]
 ) -> CartographyModuleResult:
-    # Context rides in the message itself: the thin worker uses plain stdlib
-    # logging, which does not render `extra` fields (they are still attached
-    # for deployments that ship a structured formatter).
+    # Keep run context in the message so it is visible in log viewers.
     info = activity.info()
     run_context = f"module={run.module} workflow={info.workflow_id} attempt={info.attempt}"
     logger.info(

@@ -17,6 +17,7 @@ Env vars:
 """
 
 import asyncio
+import json
 import logging
 import os
 import signal
@@ -95,11 +96,33 @@ async def _run_worker() -> None:
         await shutdown_event.wait()
 
 
+class _JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        event: dict[str, object] = {
+            "asctime": self.formatTime(record),
+            "levelname": record.levelname,
+            "name": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            event["exc_info"] = self.formatException(record.exc_info)
+        if record.stack_info:
+            event["stack_info"] = self.formatStack(record.stack_info)
+        for key in ("type", "cartography_module", "argv", "duration_seconds"):
+            if key in record.__dict__:
+                event[key] = record.__dict__[key]
+        return json.dumps(event)
+
+
 def main() -> None:
-    logging.basicConfig(
-        level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s"
-    )
-    asyncio.run(_run_worker())
+    handler = logging.StreamHandler()
+    handler.setFormatter(_JsonFormatter())
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), handlers=[handler])
+    try:
+        asyncio.run(_run_worker())
+    except Exception:
+        logger.exception("Cartography worker stopped unexpectedly")
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

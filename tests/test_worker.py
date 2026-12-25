@@ -1,9 +1,39 @@
 import asyncio
+import json
+import logging
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 
 from seizu_cartography_worker import worker
 
 _UNREACHABLE = RuntimeError("Failed client connect: dns error")
+
+
+def test_main_emits_single_line_json_for_worker_errors(monkeypatch, capsys):
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setenv("LOG_LEVEL", "WARNING")
+
+    async def fail():
+        logger = logging.getLogger("fixture")
+        logger.info("below the configured level")
+        logger.warning("first line\nsecond line", extra={"cartography_module": "trivy"})
+        raise RuntimeError("worker failure")
+
+    monkeypatch.setattr(worker, "_run_worker", fail)
+    with pytest.raises(SystemExit) as caught:
+        worker.main()
+
+    assert caught.value.code == 1
+    warning, error = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert warning["message"] == "first line\nsecond line"
+    assert warning["levelname"] == "WARNING"
+    assert warning["cartography_module"] == "trivy"
+    assert error["levelname"] == "ERROR"
+    assert "Traceback (most recent call last):\n" in error["exc_info"]
+    assert error["exc_info"].endswith("RuntimeError: worker failure")
 
 
 async def test_connect_retries_until_temporal_answers(monkeypatch):
