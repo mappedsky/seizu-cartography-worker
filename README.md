@@ -83,6 +83,7 @@ what the others default to.
 
 Some need more than a variable:
 
+- **OCI registries:** See the [worker allowlist and credentials example](#oci-registry-allowlist).
 - **Trivy:** `CARTOGRAPHY_TRIVY_SOURCE` can be `s3://bucket/prefix/`, such as the
   location [seizu-trivy-worker](https://github.com/mappedsky/seizu-trivy-worker)
   writes to. End it with `/`: S3 matches by prefix, so `trivy` also matches
@@ -174,10 +175,38 @@ Cartography worker before upgrading the workflow plugin.
 }
 ```
 
-With `authenticated: true`, use HTTPS and inject both `CARTOGRAPHY_OCI_REGISTRY_INTERNAL_USERNAME`
-and `CARTOGRAPHY_OCI_REGISTRY_INTERNAL_PASSWORD` from worker secrets for the `internal` profile.
-The environment variable names use the uppercase registry ID with underscores in place of hyphens.
-Profiles are anonymous by default.
+#### Example for an authenticated registry
+
+In Helm, configure the HTTPS endpoint under the `internal` profile and reference the existing
+Cartography worker Secret.
+
+```yaml
+cartographyWorker:
+  enabled: true
+  ociRegistries:
+    internal:
+      url: https://registry.example.com
+      authenticated: true
+  secrets:
+    create: false
+    existingSecret: seizu-cartography
+```
+
+Add these entries to the `seizu-cartography` Secret in the worker's namespace.
+Supply the registry password or access token through your secret manager.
+
+```yaml
+stringData:
+  CARTOGRAPHY_OCI_REGISTRY_INTERNAL_USERNAME: inventory
+  CARTOGRAPHY_OCI_REGISTRY_INTERNAL_PASSWORD: "<registry password or access token>"
+```
+
+The chart injects these Secret keys as environment variables on the Cartography worker.
+For a standalone worker, set the same two environment variables in its container.
+The worker uppercases the profile ID and replaces hyphens with underscores.
+For this example, `internal` becomes `INTERNAL`. Profiles are anonymous by default.
+
+#### Matching registry hosts
 
 The worker matches each query hostname to one profile and skips any unapproved host with a warning.
 Use `query_host` if the query names the registry differently from the URL host.
