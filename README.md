@@ -66,6 +66,9 @@ gh attestation verify oci://ghcr.io/mappedsky/seizu-cartography-worker:0.146.0 \
 | `CARTOGRAPHY_STATSD_ENABLED`, `CARTOGRAPHY_STATSD_HOST` | off | Cartography's metrics |
 | `LOG_LEVEL` | `INFO` | The worker's own log level |
 
+The worker writes one JSON log record per line to stderr. It groups Python tracebacks from Cartography's
+subprocess output into a single record, splitting unusually large tracebacks into bounded records.
+
 ### Modules and credentials
 
 [The plugin's module list](https://github.com/mappedsky/seizu-cartography-worker-plugin/blob/main/docs/modules.md) has every module with its params and the

@@ -208,10 +208,58 @@ async def test_subprocess_output_is_mirrored_to_log_with_module_prefix(sync_env,
     mirrored = [r.getMessage() for r in caplog.records if r.getMessage().startswith("cartography[cve]")]
     assert "cartography[cve] line one" in mirrored
     assert "cartography[cve] line two" in mirrored
-    # Lifecycle messages carry the run context inline (the thin worker's
-    # plain formatter drops `extra` fields).
+    # Lifecycle messages keep the run context visible in the message.
     lifecycle = [r.getMessage() for r in caplog.records if "cartography sync" in r.getMessage().lower()]
     assert any("module=cve" in m and "workflow=" in m for m in lifecycle)
+
+
+@pytest.mark.parametrize("after_traceback", [b"", b"\nERROR:cartography.cli:sync failed\n"])
+async def test_subprocess_traceback_is_one_log_record(after_traceback, caplog):
+    traceback = (
+        b"Traceback (most recent call last):\n"
+        b'  File "worker.py", line 1, in get_reports\n'
+        b"    list_reports()\n"
+        b"botocore.exceptions.ClientError: AccessDenied\n\n"
+        b"The above exception was the direct cause of the following exception:\n\n"
+        b"Traceback (most recent call last):\n"
+        b'  File "worker.py", line 2, in run_sync\n'
+        b"    get_reports()\n"
+        b"RuntimeError: sync failed"
+    )
+    raw = b"INFO:cartography.cli:starting sync\n" + traceback + after_traceback
+    stream = asyncio.StreamReader()
+    stream.feed_data(raw)
+    stream.feed_eof()
+    tail = activities._TailBuffer()
+
+    with caplog.at_level("INFO", logger="seizu_cartography_worker.activities"):
+        await activities._drain(stream, tail, "trivy")
+
+    records = [(record.levelname, record.getMessage()) for record in caplog.records]
+    expected = [
+        ("INFO", "cartography[trivy] INFO:cartography.cli:starting sync"),
+        ("ERROR", f"cartography[trivy] {traceback.decode()}"),
+    ]
+    if after_traceback:
+        expected.append(("ERROR", "cartography[trivy] ERROR:cartography.cli:sync failed"))
+    assert records == expected
+    assert tail.text() == raw.decode()
+
+
+async def test_large_subprocess_tracebacks_are_split_without_losing_frames(monkeypatch, caplog):
+    monkeypatch.setattr(activities, "_LOG_TRACEBACK_MAX_BYTES", 100)
+    frames = [f'  File "worker.py", line {line}, in get_reports' for line in range(1, 6)]
+    traceback = "\n".join(["Traceback (most recent call last):", *frames, "RuntimeError: sync failed"])
+    stream = asyncio.StreamReader()
+    stream.feed_data(traceback.encode())
+    stream.feed_eof()
+
+    await activities._drain(stream, activities._TailBuffer(), "trivy")
+
+    records = [record.getMessage().removeprefix("cartography[trivy] ") for record in caplog.records]
+    assert len(records) > 1
+    assert all(len(record.encode()) <= 100 for record in records)
+    assert "\n".join(records) == traceback
 
 
 async def test_timeout_terminates_subprocess(sync_env):
