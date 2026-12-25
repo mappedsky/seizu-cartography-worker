@@ -412,7 +412,6 @@ wheels = [
 
 [[package]]
 name = "seizu-cartography-worker"
-version = "0.146.0.1"
 source = { virtual = "." }
 dependencies = [
     { name = "seizu-cartography-worker-plugin" },

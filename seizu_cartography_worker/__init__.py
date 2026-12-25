@@ -6,4 +6,7 @@ Nothing imports cartography, which is installed in an environment of its own and
 run as a command.
 """
 
-__version__ = "0.146.0.1"
+from pathlib import Path
+
+_version_file = Path(__file__).with_name("_version")
+__version__ = _version_file.read_text(encoding="ascii").strip() if _version_file.is_file() else "dev"

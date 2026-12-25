@@ -26,9 +26,9 @@ param or payload field is a change there first.
   `addresses`, never from a payload: a module's credentials are sent there.
 - **Import only the plugin's `registry` and `payloads`.** Its other modules need
   Seizu. Never copy the registry here.
-- **One version:** this repository's is the plugin's, and it starts with the base
-  image's cartography release. `tests/test_image.py` and the build check it. Our own
-  fixes add a fourth number, released in both repositories.
+- **The Git release tag starts with the base image's Cartography version.** Worker fixes use an optional fourth
+  number. The installed plugin's version and the compatibility list determine which payloads the worker accepts.
+  Tests and the build check that the plugin matches the base image's Cartography release.
 - **Never a shell**, and nothing imports cartography.
 - **Pin everything:** images by digest, packages through `uv.lock`, releases at
   least seven days old except the plugin's.
