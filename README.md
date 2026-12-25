@@ -157,6 +157,34 @@ Release the plugin for the new Cartography first. [Plugin upgrade guide](https:/
 For a worker-only fix, add or raise the fourth number in the Git tag. The installed plugin and compatibility list
 continue to determine which payloads the worker accepts.
 
+### Named OCI registries
+
+Set `CARTOGRAPHY_OCI_REGISTRIES` on the Cartography worker to a JSON object keyed by registry ID.
+Set `CARTOGRAPHY_OCI_REGISTRY_IDS` on Seizu's web and Temporal worker services to its comma-separated IDs.
+The Seizu services need workflow plugin `0.146.0.2` or a compatible release. Upgrade the
+Cartography worker before enabling the picker.
+
+```json
+{
+  "ghcr": {"url": "https://ghcr.io", "repositories_from_query": true},
+  "internal": {
+    "url": "https://registry.example.com",
+    "authenticated": true
+  }
+}
+```
+
+With `authenticated: true`, use HTTPS and inject both `CARTOGRAPHY_OCI_REGISTRY_INTERNAL_USERNAME`
+and `CARTOGRAPHY_OCI_REGISTRY_INTERNAL_PASSWORD` from worker secrets for the `internal` profile.
+The environment variable names use the uppercase registry ID with underscores in place of hyphens.
+Profiles are anonymous by default.
+
+Choose a fixed `repositories` list, `repositories_from_query: true`, or the registry's catalog
+where supported. For query-backed profiles, add their IDs to `CARTOGRAPHY_OCI_QUERY_REGISTRY_IDS`
+in Seizu's web and Temporal worker services. Each query must supply the full list for its registry.
+Use one profile and one inventory source per host because a sync cleans up that host's stale inventory.
+Leaving the profile map empty retains the single-registry setup with `CARTOGRAPHY_OCI_REGISTRY_URL`.
+
 ### Which plugin versions are compatible
 
 Add the version you are replacing, and keep an older one listed, only if **every sync it
@@ -169,6 +197,9 @@ could have saved does the same thing here**. Compare `registry.py` between the t
 - Cartography itself did not change what an existing param does.
 
 A new worker setting is fine if leaving it unset changes nothing.
+
+A worker may also list a newer plugin revision after checking its payloads against
+the installed registry and verifying any added parameters in the worker. Use an exact version.
 
 If any of these fails, remove that version and all older ones. If you can't tell, leave
 it out: a refused sync is visible, and a changed one is not.
