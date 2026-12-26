@@ -526,6 +526,26 @@ async def test_unapproved_query_registry_warns_and_skips_even_with_an_invalid_li
     assert not ran.exists()
 
 
+async def test_query_registry_requires_allowlist_even_with_legacy_url(sync_env, monkeypatch):
+    sync_env("exit 0")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_URL", "https://ghcr.io")
+    with pytest.raises(ApplicationError, match="Set a non-empty CARTOGRAPHY_OCI_REGISTRIES") as error:
+        await ActivityEnvironment().run(run_cartography_module, _query_oci_run("ghcr.io", "team/app"))
+    assert error.value.type == "CartographyConfigError" and error.value.non_retryable
+
+
+async def test_large_repository_lists_fail_before_starting_cartography(sync_env, monkeypatch, tmp_path):
+    ran = tmp_path / "ran"
+    sync_env(f"touch {ran}")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRIES", '{"ghcr":{"url":"https://ghcr.io"}}')
+    count = activities._MAX_ARGUMENT_BYTES // 200 + 2
+    repositories = [f"team/{i}-{'a' * 200}" for i in range(count)]
+    with pytest.raises(ApplicationError, match="repository list exceeds") as error:
+        await ActivityEnvironment().run(run_cartography_module, _query_oci_run("ghcr.io", *repositories))
+    assert error.value.type == "CartographyConfigError" and error.value.non_retryable
+    assert not ran.exists()
+
+
 @pytest.mark.parametrize(
     "repositories",
     [

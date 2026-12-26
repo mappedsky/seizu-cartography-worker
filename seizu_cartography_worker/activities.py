@@ -18,6 +18,7 @@ per module), so this activity only ever runs one-at-a-time per module.
 
 import asyncio
 import contextlib
+import errno
 import logging
 import os
 import re
@@ -66,6 +67,8 @@ _HEARTBEAT_INTERVAL_SECONDS = 30.0
 _TERMINATE_GRACE_SECONDS = 10.0
 _OUTPUT_TAIL_MAX_BYTES = 16 * 1024
 _FAILURE_EXCERPT_MAX_CHARS = 2048
+# Linux allows at most 32 pages per argument, including the terminating NUL.
+_MAX_ARGUMENT_BYTES = 32 * os.sysconf("SC_PAGE_SIZE")
 
 
 def _subprocess_env(module: str, params: dict[str, object], environ: Mapping[str, str]) -> dict[str, str]:
@@ -329,6 +332,15 @@ async def run_cartography_module(run: CartographyModuleActivityInput) -> Cartogr
     if run.module != "oci_registry":
         _check_module_enabled(run.module)
     argv = _build_argv(run.module, params, environ)
+    if any(
+        argument.startswith("--oci-registry-repositories=") and len(os.fsencode(argument)) >= _MAX_ARGUMENT_BYTES
+        for argument in argv
+    ):
+        raise ApplicationError(
+            "The OCI repository list exceeds the Linux command-line argument limit",
+            type=CONFIG_ERROR,
+            non_retryable=True,
+        )
     env = _subprocess_env(run.module, params, environ)
 
     async def _heartbeat_loop() -> None:
@@ -362,13 +374,22 @@ async def _run_subprocess(
         extra={"type": "AUDIT", "cartography_module": run.module, "argv": logged_argv},
     )
     started = time.monotonic()
-    process = await asyncio.create_subprocess_exec(
-        *argv,
-        env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        start_new_session=True,
-    )
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *argv,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        if exc.errno != errno.E2BIG:
+            raise
+        raise ApplicationError(
+            "The Cartography command and environment exceed the operating system's argument limits",
+            type=CONFIG_ERROR,
+            non_retryable=True,
+        ) from None
     tail = _TailBuffer()
     if process.stdout is None:
         raise RuntimeError("the subprocess has no output pipe")

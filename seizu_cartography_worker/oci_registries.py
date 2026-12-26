@@ -40,6 +40,8 @@ def resolve_oci_registry(
                 f"Set both {OCI_REGISTRY_USERNAME_ENV} and {_PASSWORD_ENV} for OCI registry authentication"
             )
         return params, environ
+    if not profiles:
+        raise ValueError(f"Set a non-empty {_CONFIG} allowlist for query-driven OCI inventory")
 
     if params.keys() != {_QUERY_HOST, _QUERY_REPOSITORIES}:
         raise ValueError("OCI inventory requires registry hosts and repository lists from a query input")

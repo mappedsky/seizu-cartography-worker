@@ -15,9 +15,8 @@ The Git tag sets the worker image version. It starts with the Cartography releas
 with an optional fourth number for worker fixes. The separately pinned plugin defines which workflow payloads the
 worker can run.
 
-**Upgrade the worker first, then Seizu.** Each worker runs syncs from its own version of
-the plugin and from the older versions it lists in `compatibility.py`, so syncs keep
-running in between. It logs those versions when it starts.
+**Upgrade the worker first, then Seizu.** Each worker runs syncs from its installed plugin
+version and the versions it lists in `compatibility.py`. It logs those versions when it starts.
 
 A sync from any unlisted plugin version fails with an
 error naming the versions, before anything runs. The next scheduled run after the
@@ -167,7 +166,6 @@ Cartography worker before upgrading the workflow plugin.
 ```json
 {
   "ghcr": {"url": "https://ghcr.io"},
-  "dockerhub": {"url": "https://registry-1.docker.io", "query_host": "docker.io"},
   "internal": {
     "url": "https://registry.example.com",
     "authenticated": true
@@ -209,9 +207,13 @@ For this example, `internal` becomes `INTERNAL`. Profiles are anonymous by defau
 #### Matching registry hosts
 
 The worker matches each query hostname to one profile and skips any unapproved host with a warning.
+Query-driven inventory requires a non-empty allowlist and at least one approved host.
 Use `query_host` if the query names the registry differently from the URL host.
 Each query row must supply the full repository list for that host. Use one authoritative
 inventory source per host because Cartography cleans up that host's stale inventory.
+Cartography 0.146.0 reads every tag in each repository. Large or anonymous Docker Hub inventories
+can hit rate limits. A missing or inaccessible repository can fail the host sync before cleanup.
+Hosts absent from the query or removed from the allowlist retain their previous inventory.
 With older workflow plugin versions and an empty profile map, the worker still supports
 the single-registry setup with `CARTOGRAPHY_OCI_REGISTRY_URL`.
 To authenticate in that setup, put `CARTOGRAPHY_OCI_REGISTRY_USERNAME` and
