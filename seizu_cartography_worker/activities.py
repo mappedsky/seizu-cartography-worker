@@ -18,11 +18,13 @@ per module), so this activity only ever runs one-at-a-time per module.
 
 import asyncio
 import contextlib
+import errno
 import logging
 import os
 import re
 import signal
 import time
+from collections.abc import Mapping
 
 from seizu_cartography_worker_plugin.payloads import (
     CONFIG_ERROR,
@@ -44,7 +46,13 @@ from seizu_cartography_worker_plugin.registry import build_module_argv as _build
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from seizu_cartography_worker.compatibility import accepted_versions
+from seizu_cartography_worker.compatibility import LEGACY_OCI_REGISTRY_PLUGIN_VERSIONS, accepted_versions
+from seizu_cartography_worker.oci_registries import (
+    OCI_REGISTRY_USERNAME_ENV,
+    OCI_REGISTRY_USERNAME_PARAM,
+    UnapprovedOCIRegistryError,
+    resolve_oci_registry,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,9 +67,11 @@ _HEARTBEAT_INTERVAL_SECONDS = 30.0
 _TERMINATE_GRACE_SECONDS = 10.0
 _OUTPUT_TAIL_MAX_BYTES = 16 * 1024
 _FAILURE_EXCERPT_MAX_CHARS = 2048
+# Linux allows at most 32 pages per argument, including the terminating NUL.
+_MAX_ARGUMENT_BYTES = 32 * os.sysconf("SC_PAGE_SIZE")
 
 
-def _subprocess_env(module: str, params: dict[str, object]) -> dict[str, str]:
+def _subprocess_env(module: str, params: dict[str, object], environ: Mapping[str, str]) -> dict[str, str]:
     """Build a scrubbed env, translating only registry-declared SDK names.
 
     The run's params decide which credentials are declared: an alternate
@@ -71,12 +81,12 @@ def _subprocess_env(module: str, params: dict[str, object]) -> dict[str, str]:
     required_env, optional_env = module_env(module, params)
     env: dict[str, str] = {}
     for name in _BASE_ENV:
-        value = os.environ.get(name)
+        value = environ.get(name)
         if value is not None:
             env[name] = value
 
     for worker_name, subprocess_name in _GLOBAL_ENV_MAPPINGS:
-        value = os.environ.get(worker_name)
+        value = environ.get(worker_name)
         if value is not None:
             env[subprocess_name] = value
 
@@ -85,7 +95,7 @@ def _subprocess_env(module: str, params: dict[str, object]) -> dict[str, str]:
 
     def _resolve(worker_name: str) -> tuple[str | None, str | None]:
         for candidate in (worker_name, *aliases.get(worker_name, ())):
-            value = os.environ.get(candidate)
+            value = environ.get(candidate)
             if value:
                 return value, candidate
         return None, None
@@ -111,7 +121,7 @@ def _subprocess_env(module: str, params: dict[str, object]) -> dict[str, str]:
             type=CONFIG_ERROR,
             non_retryable=True,
         )
-    password = os.environ.get("CARTOGRAPHY_NEO4J_PASSWORD")
+    password = environ.get("CARTOGRAPHY_NEO4J_PASSWORD")
     if password:
         env["NEO4J_PASSWORD"] = password
     return env
@@ -142,13 +152,8 @@ def _check_version(sender: str) -> None:
         )
 
 
-def _build_argv(run: CartographyModuleActivityInput) -> list[str]:
-    _check_version(run.plugin_version)
-    errors = validate_module_params(run.module, run.params)
-    if errors:
-        raise ApplicationError("; ".join(errors), type=CONFIG_ERROR, non_retryable=True)
-    _check_module_enabled(run.module)
-    neo4j_uri = os.environ.get("CARTOGRAPHY_NEO4J_URI")
+def _build_argv(module: str, params: dict[str, object], environ: Mapping[str, str]) -> list[str]:
+    neo4j_uri = environ.get("CARTOGRAPHY_NEO4J_URI")
     if not neo4j_uri:
         raise ApplicationError(
             "CARTOGRAPHY_NEO4J_URI is not set on the sync worker",
@@ -156,17 +161,24 @@ def _build_argv(run: CartographyModuleActivityInput) -> list[str]:
             non_retryable=True,
         )
     argv = [
-        os.environ.get("CARTOGRAPHY_BIN", "cartography"),
+        environ.get("CARTOGRAPHY_BIN", "cartography"),
         f"--neo4j-uri={neo4j_uri}",
     ]
-    neo4j_user = os.environ.get("CARTOGRAPHY_NEO4J_USER")
+    neo4j_user = environ.get("CARTOGRAPHY_NEO4J_USER")
     if neo4j_user:
         # The password rides only in the subprocess env, never in argv.
         argv.append(f"--neo4j-user={neo4j_user}")
         argv.append("--neo4j-password-env-var=NEO4J_PASSWORD")
-    argv.extend(_build_registry_argv(run.module, run.params))
     try:
-        argv.extend(module_address_argv(run.module, os.environ))
+        if (
+            module == "oci_registry"
+            and (username := environ.get(OCI_REGISTRY_USERNAME_ENV))
+            and any(flag.name == OCI_REGISTRY_USERNAME_PARAM for flag in MODULE_REGISTRY[module].flags)
+        ):
+            # The worker's pinned registry predates operator-owned OCI usernames.
+            params = {**params, OCI_REGISTRY_USERNAME_PARAM: username}
+        argv.extend(_build_registry_argv(module, params))
+        argv.extend(module_address_argv(module, environ))
     except ValueError as exc:
         raise ApplicationError(str(exc), type=CONFIG_ERROR, non_retryable=True) from None
     return argv
@@ -300,8 +312,36 @@ async def _terminate(process: asyncio.subprocess.Process) -> None:
 
 @activity.defn(name=RUN_MODULE_ACTIVITY)
 async def run_cartography_module(run: CartographyModuleActivityInput) -> CartographyModuleResult:
-    argv = _build_argv(run)
-    env = _subprocess_env(run.module, run.params)
+    _check_version(run.plugin_version)
+    params = run.params
+    environ: Mapping[str, str] = os.environ
+    if run.module == "oci_registry":
+        _check_module_enabled(run.module)
+        try:
+            params, environ = resolve_oci_registry(
+                params, environ, allow_legacy=run.plugin_version in LEGACY_OCI_REGISTRY_PLUGIN_VERSIONS
+            )
+        except UnapprovedOCIRegistryError as exc:
+            logger.warning("%s", exc)
+            return CartographyModuleResult(module=run.module, status="skipped", output_tail=f"WARNING: {exc}")
+        except ValueError as exc:
+            raise ApplicationError(str(exc), type=CONFIG_ERROR, non_retryable=True) from None
+    errors = validate_module_params(run.module, params)
+    if errors:
+        raise ApplicationError("; ".join(errors), type=CONFIG_ERROR, non_retryable=True)
+    if run.module != "oci_registry":
+        _check_module_enabled(run.module)
+    argv = _build_argv(run.module, params, environ)
+    if any(
+        argument.startswith("--oci-registry-repositories=") and len(os.fsencode(argument)) >= _MAX_ARGUMENT_BYTES
+        for argument in argv
+    ):
+        raise ApplicationError(
+            "The OCI repository list exceeds the Linux command-line argument limit",
+            type=CONFIG_ERROR,
+            non_retryable=True,
+        )
+    env = _subprocess_env(run.module, params, environ)
 
     async def _heartbeat_loop() -> None:
         # Time-based, not output-based: cartography can be silent for long
@@ -323,21 +363,33 @@ async def _run_subprocess(
     # Keep run context in the message so it is visible in log viewers.
     info = activity.info()
     run_context = f"module={run.module} workflow={info.workflow_id} attempt={info.attempt}"
+    logged_argv = [
+        "--oci-registry-username=[redacted]" if arg.startswith("--oci-registry-username=") else arg for arg in argv
+    ]
     logger.info(
         "Starting cartography sync: %s timeout=%ss argv=%s",
         run_context,
         run.timeout_seconds,
-        argv,
-        extra={"type": "AUDIT", "cartography_module": run.module, "argv": argv},
+        logged_argv,
+        extra={"type": "AUDIT", "cartography_module": run.module, "argv": logged_argv},
     )
     started = time.monotonic()
-    process = await asyncio.create_subprocess_exec(
-        *argv,
-        env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        start_new_session=True,
-    )
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *argv,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        if exc.errno != errno.E2BIG:
+            raise
+        raise ApplicationError(
+            "The Cartography command and environment exceed the operating system's argument limits",
+            type=CONFIG_ERROR,
+            non_retryable=True,
+        ) from None
     tail = _TailBuffer()
     if process.stdout is None:
         raise RuntimeError("the subprocess has no output pipe")

@@ -22,12 +22,9 @@ def test_the_worker_installs_the_pinned_plugin_version():
     assert f"seizu-cartography-worker-plugin=={PLUGIN_VERSION}" in pyproject["project"]["dependencies"]
 
 
-def test_compatible_versions_are_older_released_ones():
-    def numbers(version):
-        assert re.fullmatch(r"\d+(\.\d+){2,3}", version)
-        return [int(part) for part in version.split(".")]
-
-    assert all(numbers(version) < numbers(PLUGIN_VERSION) for version in COMPATIBLE_PLUGIN_VERSIONS)
+def test_compatible_versions_are_exact():
+    assert all(re.fullmatch(r"\d+(\.\d+){2,3}", version) for version in COMPATIBLE_PLUGIN_VERSIONS)
+    assert PLUGIN_VERSION not in COMPATIBLE_PLUGIN_VERSIONS
     assert len(set(COMPATIBLE_PLUGIN_VERSIONS)) == len(COMPATIBLE_PLUGIN_VERSIONS)
 
 

@@ -15,9 +15,8 @@ The Git tag sets the worker image version. It starts with the Cartography releas
 with an optional fourth number for worker fixes. The separately pinned plugin defines which workflow payloads the
 worker can run.
 
-**Upgrade the worker first, then Seizu.** Each worker runs syncs from its own version of
-the plugin and from the older versions it lists in `compatibility.py`, so syncs keep
-running in between. It logs those versions when it starts.
+**Upgrade the worker first, then Seizu.** Each worker runs syncs from its installed plugin
+version and the versions it lists in `compatibility.py`. It logs those versions when it starts.
 
 A sync from any unlisted plugin version fails with an
 error naming the versions, before anything runs. The next scheduled run after the
@@ -83,6 +82,7 @@ what the others default to.
 
 Some need more than a variable:
 
+- **OCI registries:** See the [worker allowlist and credentials example](#oci-registry-allowlist).
 - **Trivy:** `CARTOGRAPHY_TRIVY_SOURCE` can be `s3://bucket/prefix/`, such as the
   location [seizu-trivy-worker](https://github.com/mappedsky/seizu-trivy-worker)
   writes to. End it with `/`: S3 matches by prefix, so `trivy` also matches
@@ -157,6 +157,75 @@ Release the plugin for the new Cartography first. [Plugin upgrade guide](https:/
 For a worker-only fix, add or raise the fourth number in the Git tag. The installed plugin and compatibility list
 continue to determine which payloads the worker accepts.
 
+### OCI registry allowlist
+
+Set `CARTOGRAPHY_OCI_REGISTRIES` on the Cartography worker to a JSON object keyed by registry ID.
+The Seizu services need workflow plugin `0.146.0.2` or a compatible release. Upgrade the
+Cartography worker before upgrading the workflow plugin.
+
+```json
+{
+  "ghcr": {"url": "https://ghcr.io"},
+  "internal": {
+    "url": "https://registry.example.com",
+    "authenticated": true
+  }
+}
+```
+
+#### Example for an authenticated registry
+
+In Helm, configure the HTTPS endpoint under the `internal` profile and reference the existing
+Cartography worker Secret.
+
+```yaml
+cartographyWorker:
+  enabled: true
+  ociRegistries:
+    internal:
+      url: https://registry.example.com
+      authenticated: true
+  secrets:
+    create: false
+    existingSecret: seizu-cartography
+```
+
+Add these entries to the `seizu-cartography` Secret in the worker's namespace.
+Supply the registry password or access token through your secret manager.
+
+```yaml
+stringData:
+  CARTOGRAPHY_OCI_REGISTRY_INTERNAL_USERNAME: inventory
+  CARTOGRAPHY_OCI_REGISTRY_INTERNAL_PASSWORD: "<registry password or access token>"
+```
+
+The chart injects these Secret keys as environment variables on the Cartography worker.
+For a standalone worker, set the same two environment variables in its container.
+The worker uppercases the profile ID and replaces hyphens with underscores.
+For this example, `internal` becomes `INTERNAL`. Profiles are anonymous by default.
+
+#### Matching registry hosts
+
+The worker matches each query hostname to one profile and skips any unapproved host with a warning.
+Query-driven inventory requires a non-empty allowlist and at least one approved host.
+Use `query_host` if the query names the registry differently from the URL host.
+Each query row must supply the full repository list for that host. Use one authoritative
+inventory source per host because Cartography treats omissions from a successful run as stale inventory.
+Only trusted senders should be able to write to the worker's Temporal task queue. A sender can select
+any configured profile and supply its repository list. Use read-only registry credentials scoped to
+repositories that may be inventoried in the shared graph. Use TLS on both the registry and its token service.
+A repository list that exceeds the operating system's command-line limit fails before the sync starts.
+Splitting the list across runs would cause each run to clean up repositories omitted from its own list.
+Cartography 0.146.0 reads every tag in each repository. Large or anonymous Docker Hub inventories
+can hit rate limits. A missing or inaccessible repository can fail the host sync before cleanup.
+Hosts absent from the query or removed from the allowlist retain their previous inventory.
+With older workflow plugin versions and an empty profile map, the worker still supports
+the single-registry setup with `CARTOGRAPHY_OCI_REGISTRY_URL`.
+To authenticate in that setup, use an HTTPS URL and put `CARTOGRAPHY_OCI_REGISTRY_USERNAME` and
+`CARTOGRAPHY_OCI_REGISTRY_PASSWORD` in the worker Secret. Replace OCI module runs that specify
+`oci_registry_username` before upgrading. The worker rejects payloads that supply a username,
+including payloads from older supported workflow plugin versions.
+
 ### Which plugin versions are compatible
 
 Add the version you are replacing, and keep an older one listed, only if **every sync it
@@ -169,6 +238,9 @@ could have saved does the same thing here**. Compare `registry.py` between the t
 - Cartography itself did not change what an existing param does.
 
 A new worker setting is fine if leaving it unset changes nothing.
+
+A worker may also list a newer plugin revision after checking its payloads against
+the installed registry and verifying any added parameters in the worker. Use an exact version.
 
 If any of these fails, remove that version and all older ones. If you can't tell, leave
 it out: a refused sync is visible, and a changed one is not.

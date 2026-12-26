@@ -1,4 +1,5 @@
 import asyncio
+import json
 import stat
 import time
 
@@ -30,6 +31,9 @@ def sync_env(monkeypatch, tmp_path):
     monkeypatch.setenv("CARTOGRAPHY_NEO4J_URI", "bolt://neo4j:7687")
     monkeypatch.delenv("CARTOGRAPHY_NEO4J_USER", raising=False)
     monkeypatch.delenv("CARTOGRAPHY_ENABLED_MODULES", raising=False)
+    monkeypatch.delenv("CARTOGRAPHY_OCI_REGISTRIES", raising=False)
+    monkeypatch.delenv("CARTOGRAPHY_OCI_REGISTRY_USERNAME", raising=False)
+    monkeypatch.delenv("CARTOGRAPHY_OCI_REGISTRY_PASSWORD", raising=False)
 
     def _use(body: str) -> None:
         monkeypatch.setenv("CARTOGRAPHY_BIN", _write_stub(tmp_path, body))
@@ -341,6 +345,241 @@ async def test_a_run_from_a_listed_plugin_version_runs(sync_env, monkeypatch):
     monkeypatch.setattr(compatibility, "COMPATIBLE_PLUGIN_VERSIONS", ("0.144.0",))
     run = CartographyModuleActivityInput(module="cve", plugin_version="0.144.0")
     assert (await ActivityEnvironment().run(run_cartography_module, run)).status == "completed"
+
+
+def _oci_run(**params):
+    return CartographyModuleActivityInput(module="oci_registry", plugin_version="0.146.0.2", params=params)
+
+
+def _query_oci_run(host, *repositories):
+    return _oci_run(oci_registry_query_host=host, oci_registry_query_repositories=list(repositories))
+
+
+async def test_registry_runs_use_the_selected_scope_and_only_its_own_credentials(sync_env, monkeypatch, caplog):
+    caplog.set_level("INFO", logger=activities.logger.name)
+    sync_env(
+        'printf "%s\\n" "$@"\n'
+        'test -z "${CARTOGRAPHY_OCI_REGISTRY_INTERNAL_PASSWORD:-}" || exit 1\n'
+        'case "$CARTOGRAPHY_OCI_REGISTRY_PASSWORD" in internal-password) echo authenticated ;; "") echo anonymous ;;'
+        " *) exit 1 ;; esac"
+    )
+    monkeypatch.setenv(
+        "CARTOGRAPHY_OCI_REGISTRIES",
+        json.dumps(
+            {
+                "ghcr": {"url": "https://ghcr.io"},
+                "internal": {"url": "https://internal.example", "authenticated": True},
+            }
+        ),
+    )
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_URL", "https://legacy.example")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_USERNAME", "legacy-user")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_PASSWORD", "legacy-password")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_INTERNAL_USERNAME", "inventory")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_INTERNAL_PASSWORD", "internal-password")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_GHCR_PASSWORD", "unused-password")
+    private, public = await asyncio.gather(
+        ActivityEnvironment().run(run_cartography_module, _query_oci_run("internal.example", "team/app")),
+        ActivityEnvironment().run(
+            run_cartography_module, _query_oci_run("GHCR.IO", "mappedsky/seizu", "mappedsky/seizu-trivy-worker")
+        ),
+    )
+    assert "--oci-registry-url=https://internal.example" in private.output_tail
+    assert "--oci-registry-username=inventory" in private.output_tail
+    assert "authenticated" in private.output_tail
+    assert "--oci-registry-url=https://ghcr.io" in public.output_tail
+    assert "--oci-registry-username" not in public.output_tail
+    assert "--oci-registry-repositories=mappedsky/seizu,mappedsky/seizu-trivy-worker" in public.output_tail
+    assert "anonymous" in public.output_tail
+    for result in (private, public):
+        assert "legacy-user" not in result.output_tail
+        assert "internal-password" not in result.output_tail
+        assert "legacy-password" not in result.output_tail
+        assert "--oci-registry-query-host" not in result.output_tail
+    audit = next(record for record in caplog.records if "--oci-registry-username=" in record.getMessage())
+    assert "--oci-registry-username=[redacted]" in audit.getMessage()
+    assert "--oci-registry-username=[redacted]" in audit.argv
+
+
+async def test_legacy_registry_runs_still_use_fixed_worker_url(sync_env, monkeypatch):
+    sync_env('printf "%s\\n" "$@"')
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_URL", "https://ghcr.io")
+    result = await ActivityEnvironment().run(
+        run_cartography_module, _run(module="oci_registry", params={"oci_registry_repositories": "mappedsky/seizu"})
+    )
+    assert "--oci-registry-url=https://ghcr.io" in result.output_tail
+    assert "--oci-registry-repositories=mappedsky/seizu" in result.output_tail
+
+
+async def test_legacy_registry_uses_worker_credentials(sync_env, monkeypatch):
+    sync_env('test "$CARTOGRAPHY_OCI_REGISTRY_PASSWORD" = legacy-secret-value && printf "%s\\n" "$@"')
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_URL", "https://ghcr.io")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_USERNAME", "registry-user")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_PASSWORD", "legacy-secret-value")
+    result = await ActivityEnvironment().run(run_cartography_module, _run(module="oci_registry"))
+    assert "--oci-registry-username=registry-user" in result.output_tail
+    assert "legacy-secret-value" not in result.output_tail
+
+
+async def test_legacy_registry_rejects_workflow_supplied_username(sync_env, monkeypatch, tmp_path):
+    ran = tmp_path / "ran"
+    sync_env(f"touch {ran}")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_URL", "https://ghcr.io")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_USERNAME", "registry-user")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_PASSWORD", "registry-password")
+    run = _run(module="oci_registry", params={"oci_registry_username": "other-user"})
+    with pytest.raises(ApplicationError, match="configure it in the worker Secret") as excinfo:
+        await ActivityEnvironment().run(run_cartography_module, run)
+    assert excinfo.value.type == "CartographyConfigError" and excinfo.value.non_retryable
+    assert not ran.exists()
+
+
+async def test_legacy_registry_requires_both_credentials(sync_env, monkeypatch):
+    sync_env("exit 0")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_URL", "https://ghcr.io")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_PASSWORD", "registry-password")
+    with pytest.raises(ApplicationError, match="Set both CARTOGRAPHY_OCI_REGISTRY_USERNAME"):
+        await ActivityEnvironment().run(run_cartography_module, _run(module="oci_registry"))
+
+
+async def test_legacy_registry_rejects_credentials_over_http(sync_env, monkeypatch, tmp_path):
+    ran = tmp_path / "ran"
+    sync_env(f"touch {ran}")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_URL", "http://registry.example")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_USERNAME", "registry-user")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_PASSWORD", "registry-password")
+    with pytest.raises(ApplicationError, match="requires HTTPS when authenticated") as excinfo:
+        await ActivityEnvironment().run(run_cartography_module, _run(module="oci_registry"))
+    assert excinfo.value.type == "CartographyConfigError" and excinfo.value.non_retryable
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {},
+        {"oci_registry_repositories": "mappedsky/other"},
+        {
+            "oci_registry_query_host": "ghcr.io",
+            "oci_registry_query_repositories": ["mappedsky/seizu"],
+            "oci_registry_url": "https://unapproved.example",
+        },
+        {
+            "oci_registry_query_host": "ghcr.io",
+            "oci_registry_query_repositories": ["mappedsky/seizu"],
+            "oci_registry_username": "admin",
+        },
+    ],
+)
+async def test_registry_profiles_reject_unapproved_payloads(sync_env, monkeypatch, tmp_path, params):
+    ran = tmp_path / "ran"
+    sync_env(f"touch {ran}")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRIES", '{"ghcr":{"url":"https://ghcr.io"}}')
+    with pytest.raises(ApplicationError) as excinfo:
+        await ActivityEnvironment().run(run_cartography_module, _oci_run(**params))
+    assert excinfo.value.type == "CartographyConfigError" and excinfo.value.non_retryable
+    assert not ran.exists()
+
+
+async def test_registry_host_cannot_have_two_inventory_scopes(sync_env, monkeypatch):
+    sync_env("exit 0")
+    monkeypatch.setenv(
+        "CARTOGRAPHY_OCI_REGISTRIES",
+        '{"first":{"url":"https://ghcr.io"},"second":{"url":"https://ghcr.io:443"}}',
+    )
+    with pytest.raises(ApplicationError, match="one profile per registry host"):
+        await ActivityEnvironment().run(run_cartography_module, _query_oci_run("ghcr.io", "mappedsky/seizu"))
+
+
+async def test_registry_credential_names_cannot_overlap(sync_env, monkeypatch):
+    sync_env("exit 0")
+    monkeypatch.setenv(
+        "CARTOGRAPHY_OCI_REGISTRIES",
+        '{"team-registry":{"url":"https://first.example","authenticated":true},'
+        '"team_registry":{"url":"https://second.example","authenticated":true}}',
+    )
+    with pytest.raises(ApplicationError, match="distinct credential prefixes"):
+        await ActivityEnvironment().run(run_cartography_module, _query_oci_run("first.example", "team/app"))
+
+
+async def test_authenticated_registry_requires_both_secrets(sync_env, monkeypatch):
+    sync_env("exit 0")
+    monkeypatch.setenv(
+        "CARTOGRAPHY_OCI_REGISTRIES", '{"internal":{"url":"https://registry.example","authenticated":true}}'
+    )
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_INTERNAL_USERNAME", "inventory")
+    monkeypatch.delenv("CARTOGRAPHY_OCI_REGISTRY_INTERNAL_PASSWORD", raising=False)
+    with pytest.raises(ApplicationError, match="requires CARTOGRAPHY_OCI_REGISTRY_INTERNAL_USERNAME"):
+        await ActivityEnvironment().run(run_cartography_module, _query_oci_run("registry.example", "team/app"))
+
+
+async def test_query_hostname_alias_uses_worker_owned_endpoint(sync_env, monkeypatch):
+    sync_env('printf "%s\\n" "$@"')
+    monkeypatch.setenv(
+        "CARTOGRAPHY_OCI_REGISTRIES", '{"dockerhub":{"url":"https://registry-1.docker.io","query_host":"docker.io"}}'
+    )
+    result = await ActivityEnvironment().run(
+        run_cartography_module, _query_oci_run("docker.io", "library/alpine", "library/alpine")
+    )
+    assert "--oci-registry-url=https://registry-1.docker.io" in result.output_tail
+    assert "--oci-registry-repositories=library/alpine\n" in result.output_tail
+
+
+async def test_unapproved_query_registry_warns_and_skips_even_with_an_invalid_list(sync_env, monkeypatch, tmp_path):
+    ran = tmp_path / "ran"
+    sync_env(f"touch {ran}")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRIES", '{"ghcr":{"url":"https://ghcr.io"}}')
+    result = await ActivityEnvironment().run(
+        run_cartography_module,
+        _oci_run(oci_registry_query_host="unapproved.example", oci_registry_query_repositories=None),
+    )
+    assert result.status == "skipped"
+    assert result.output_tail.startswith("WARNING:") and "unapproved.example" in result.output_tail
+    assert not ran.exists()
+
+
+async def test_query_registry_requires_allowlist_even_with_legacy_url(sync_env, monkeypatch):
+    sync_env("exit 0")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_URL", "https://ghcr.io")
+    with pytest.raises(ApplicationError, match="Set a non-empty CARTOGRAPHY_OCI_REGISTRIES") as error:
+        await ActivityEnvironment().run(run_cartography_module, _query_oci_run("ghcr.io", "team/app"))
+    assert error.value.type == "CartographyConfigError" and error.value.non_retryable
+
+
+async def test_large_repository_lists_fail_before_starting_cartography(sync_env, monkeypatch, tmp_path):
+    ran = tmp_path / "ran"
+    sync_env(f"touch {ran}")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRIES", '{"ghcr":{"url":"https://ghcr.io"}}')
+    count = activities._MAX_ARGUMENT_BYTES // 200 + 2
+    repositories = [f"team/{i}-{'a' * 200}" for i in range(count)]
+    with pytest.raises(ApplicationError, match="repository list exceeds") as error:
+        await ActivityEnvironment().run(run_cartography_module, _query_oci_run("ghcr.io", *repositories))
+    assert error.value.type == "CartographyConfigError" and error.value.non_retryable
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize(
+    "repositories",
+    [
+        None,
+        [],
+        "mappedsky/seizu",
+        ["../other"],
+        ["https://other.example/a"],
+        ["mappedsky/seizu,mappedsky/other"],
+    ],
+)
+async def test_invalid_query_scope_never_runs_cartography(sync_env, monkeypatch, tmp_path, repositories):
+    ran = tmp_path / "ran"
+    sync_env(f"touch {ran}")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRIES", '{"ghcr":{"url":"https://ghcr.io"}}')
+    with pytest.raises(ApplicationError) as excinfo:
+        await ActivityEnvironment().run(
+            run_cartography_module,
+            _oci_run(oci_registry_query_host="ghcr.io", oci_registry_query_repositories=repositories),
+        )
+    assert excinfo.value.type == "CartographyConfigError" and excinfo.value.non_retryable
+    assert not ran.exists()
 
 
 async def test_addresses_come_from_the_workers_environment(sync_env, monkeypatch):
