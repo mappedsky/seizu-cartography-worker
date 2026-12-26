@@ -442,6 +442,18 @@ async def test_legacy_registry_requires_both_credentials(sync_env, monkeypatch):
         await ActivityEnvironment().run(run_cartography_module, _run(module="oci_registry"))
 
 
+async def test_legacy_registry_rejects_credentials_over_http(sync_env, monkeypatch, tmp_path):
+    ran = tmp_path / "ran"
+    sync_env(f"touch {ran}")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_URL", "http://registry.example")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_USERNAME", "registry-user")
+    monkeypatch.setenv("CARTOGRAPHY_OCI_REGISTRY_PASSWORD", "registry-password")
+    with pytest.raises(ApplicationError, match="requires HTTPS when authenticated") as excinfo:
+        await ActivityEnvironment().run(run_cartography_module, _run(module="oci_registry"))
+    assert excinfo.value.type == "CartographyConfigError" and excinfo.value.non_retryable
+    assert not ran.exists()
+
+
 @pytest.mark.parametrize(
     "params",
     [

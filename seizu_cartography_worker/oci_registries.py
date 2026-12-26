@@ -35,10 +35,18 @@ def resolve_oci_registry(
     if not isinstance(profiles, dict):
         raise ValueError(f"{_CONFIG} must be a JSON object keyed by registry ID")
     if not profiles and _QUERY_HOST not in params and allow_legacy:
-        if bool(environ.get(OCI_REGISTRY_USERNAME_ENV)) != bool(environ.get(_PASSWORD_ENV)):
+        has_username = bool(environ.get(OCI_REGISTRY_USERNAME_ENV))
+        if has_username != bool(environ.get(_PASSWORD_ENV)):
             raise ValueError(
                 f"Set both {OCI_REGISTRY_USERNAME_ENV} and {_PASSWORD_ENV} for OCI registry authentication"
             )
+        if has_username:
+            try:
+                secure = urlsplit(environ.get(_URL, "")).scheme == "https"
+            except ValueError:
+                secure = False
+            if not secure:
+                raise ValueError(f"{_URL} requires HTTPS when authenticated")
         return params, environ
     if not profiles:
         raise ValueError(f"Set a non-empty {_CONFIG} allowlist for query-driven OCI inventory")

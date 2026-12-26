@@ -210,13 +210,18 @@ The worker matches each query hostname to one profile and skips any unapproved h
 Query-driven inventory requires a non-empty allowlist and at least one approved host.
 Use `query_host` if the query names the registry differently from the URL host.
 Each query row must supply the full repository list for that host. Use one authoritative
-inventory source per host because Cartography cleans up that host's stale inventory.
+inventory source per host because Cartography treats omissions from a successful run as stale inventory.
+Only trusted senders should be able to write to the worker's Temporal task queue. A sender can select
+any configured profile and supply its repository list. Use read-only registry credentials scoped to
+repositories that may be inventoried in the shared graph. Use TLS on both the registry and its token service.
+A repository list that exceeds the operating system's command-line limit fails before the sync starts.
+Splitting the list across runs would cause each run to clean up repositories omitted from its own list.
 Cartography 0.146.0 reads every tag in each repository. Large or anonymous Docker Hub inventories
 can hit rate limits. A missing or inaccessible repository can fail the host sync before cleanup.
 Hosts absent from the query or removed from the allowlist retain their previous inventory.
 With older workflow plugin versions and an empty profile map, the worker still supports
 the single-registry setup with `CARTOGRAPHY_OCI_REGISTRY_URL`.
-To authenticate in that setup, put `CARTOGRAPHY_OCI_REGISTRY_USERNAME` and
+To authenticate in that setup, use an HTTPS URL and put `CARTOGRAPHY_OCI_REGISTRY_USERNAME` and
 `CARTOGRAPHY_OCI_REGISTRY_PASSWORD` in the worker Secret. Replace OCI module runs that specify
 `oci_registry_username` before upgrading. The worker rejects payloads that supply a username,
 including payloads from older supported workflow plugin versions.
